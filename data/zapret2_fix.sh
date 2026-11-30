@@ -1613,9 +1613,16 @@ zapret2_update_config() {
         zapret2_validate_v2 && zapret2_validate_v2_extra ||
             { log_error "Параметры v2 некорректны: 1 <= len < win <= 1400, release 1..65535, MSS 64..1460"; return 1; }
     fi
+    local _was_active="false"
+    systemctl is-active "$ZAPRET2_SERVICE" &>/dev/null 2>&1 && _was_active="true"
+
     zapret2_write_all
     systemctl daemon-reload
     systemctl enable "$ZAPRET2_SERVICE" >/dev/null 2>&1 || true
+    if [ "$_was_active" != "true" ]; then
+        log_info "Служба остановлена — изменения применятся при следующем запуске"
+        return 0
+    fi
     systemctl restart "$ZAPRET2_SERVICE" 2>/dev/null || true
     sleep 1
     zapret2_apply_nft
@@ -1624,6 +1631,7 @@ zapret2_update_config() {
     else
         log_error "zapret2 не запустился после обновления конфигурации"
         journalctl -u "$ZAPRET2_SERVICE" -n 10 --no-pager 2>/dev/null || true
+        return 1
     fi
 }
 
