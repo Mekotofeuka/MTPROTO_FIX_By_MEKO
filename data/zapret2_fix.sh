@@ -34,6 +34,7 @@ save_settings() {
 # MTProto Manager — настройки (дополнено Zapret2)
 SERVER_IP='${SERVER_IP:-}'
 SERVER_PORT='${SERVER_PORT:-}'
+ZAPRET2_EXTRA_PORTS='${ZAPRET2_EXTRA_PORTS:-}'
 NFT_RATE='${NFT_RATE:-1/second}'
 NFT_BURST='${NFT_BURST:-1}'
 NFT_METER_TIMEOUT='${NFT_METER_TIMEOUT:-60s}'
@@ -132,7 +133,7 @@ load_settings() {
                 ZAPRET2_QNUM|ZAPRET2_QUEUE_LIMIT|ZAPRET2_OUT_RANGE|ZAPRET2_IN_RANGE|ZAPRET2_SPLIT_LEN|\
                 ZAPRET2_WIN_SYNACK|ZAPRET2_WIN_ACK|ZAPRET2_FWMARK|\
                 ZAPRET2_PROFILE|ZAPRET2_V2_WIN|ZAPRET2_V2_LEN|\
-                ZAPRET2_V2_RELEASE|ZAPRET2_V2_IOS|ZAPRET2_V2_IOS_MSS|\
+                ZAPRET2_V2_RELEASE|ZAPRET2_V2_IOS|ZAPRET2_V2_IOS_MSS|ZAPRET2_EXTRA_PORTS|\
                 ZAPRET2_APPLIED|ZAPRET2_SERVICE_ENABLED|\
                 ZAPRET2_DEBUG|ZAPRET2_DEBUG_LOG|\
                 MEKO_OPT_APPLIED|\
@@ -187,6 +188,9 @@ load_settings() {
         *) ZAPRET2_V2_IOS="on" ;;
     esac
     [[ "${ZAPRET2_V2_IOS_MSS:-}" =~ ^[0-9]+$ ]] || ZAPRET2_V2_IOS_MSS="92"
+    if ! zapret2_validate_extra_ports "${ZAPRET2_EXTRA_PORTS:-}"; then
+        ZAPRET2_EXTRA_PORTS=""
+    fi
 }
 
 # ── Zapret2 настройки по умолчанию ─────────────────────────────
@@ -213,6 +217,7 @@ ZAPRET2_V2_LEN="256"
 ZAPRET2_V2_RELEASE="1400"
 ZAPRET2_V2_IOS="on"
 ZAPRET2_V2_IOS_MSS="92"
+ZAPRET2_EXTRA_PORTS=""
 ZAPRET2_APPLIED="false"
 ZAPRET2_SERVICE_ENABLED="false"
 
@@ -459,7 +464,8 @@ zapret2_download_bundle() {
 
 # ── Запись конфига Zapret2 (использует SERVER_PORT) ────────
 zapret2_write_conf() {
-    local _port="${SERVER_PORT:-443}"
+    local _port
+    _port="$(zapret2_filter_ports)"
     mkdir -p "$ZAPRET2_ETC_DIR"
     local _debug_line=""
     if [ "${ZAPRET2_DEBUG:-false}" = "true" ]; then
@@ -502,6 +508,57 @@ zapret2_validate_v2() {
     local _win="${1:-$ZAPRET2_V2_WIN}" _len="${2:-$ZAPRET2_V2_LEN}"
     [[ "$_win" =~ ^[0-9]+$ ]] && [[ "$_len" =~ ^[0-9]+$ ]] &&
         [ "$_len" -ge 1 ] && [ "$_len" -lt "$_win" ] && [ "$_win" -le 1400 ]
+}
+
+# Порт или диапазон портов: 443, 8443, 9000-9100.
+zapret2_validate_port_item() {
+    local _p="$1" _a _b
+    [[ "$_p" =~ ^[0-9]{1,5}(-[0-9]{1,5})?$ ]] || return 1
+    _a="${_p%%-*}"
+    _b="${_p##*-}"
+    [ "$((10#$_a))" -ge 1 ] && [ "$((10#$_a))" -le 65535 ] || return 1
+    [ "$((10#$_b))" -ge "$((10#$_a))" ] && [ "$((10#$_b))" -le 65535 ] || return 1
+}
+
+# Список портов через запятую; пустой список допустим.
+zapret2_validate_extra_ports() {
+    local _list="${1:-}" _item
+    [ -z "$_list" ] && return 0
+    case "$_list" in
+        ,*|*,|*,,*) return 1 ;;
+    esac
+    local IFS=,
+    for _item in $_list; do
+        _item="${_item//[[:space:]]/}"
+        zapret2_validate_port_item "$_item" || return 1
+    done
+}
+
+# Главный порт и дополнительные без дублей.
+zapret2_filter_ports() {
+    local _main="${SERVER_PORT:-443}" _out _item
+    _out="$_main"
+    local IFS=,
+    for _item in ${ZAPRET2_EXTRA_PORTS:-}; do
+        _item="${_item//[[:space:]]/}"
+        [ -z "$_item" ] && continue
+        case ",$_out," in
+            *",$_item,"*) continue ;;
+        esac
+        _out="${_out},${_item}"
+    done
+    printf '%s\n' "$_out"
+}
+
+# Для nft: один порт как есть, несколько — в фигурных скобках.
+zapret2_nft_port_spec() {
+    local _list
+    _list="$(zapret2_filter_ports)"
+    if [[ "$_list" == *,* ]]; then
+        printf '{ %s }\n' "${_list//,/, }"
+    else
+        printf '%s\n' "$_list"
+    fi
 }
 
 # Порог окна, iOS-профиль и MSS сегмента.
@@ -824,7 +881,8 @@ zapret2_refresh_lua() {
 # ── Создание systemd сервиса для Zapret2 ────────────────────
 zapret2_write_service() {
     local _nft_script="/usr/local/sbin/mtpr-zapret2-start.sh"
-    local _port="${SERVER_PORT:-443}"
+    local _port
+    _port="$(zapret2_nft_port_spec)"
     local _ct_mark="0x00040000"
     local _combined_mark
     printf -v _combined_mark '0x%08x' "$(( ZAPRET2_FWMARK | _ct_mark ))"
@@ -1130,7 +1188,9 @@ zapret2_apply_nft() {
 
     local _table="${ZAPRET2_NFT_TABLE}"
     local _fwmark="${ZAPRET2_FWMARK}"
-    local _port="${SERVER_PORT:-443}"
+    local _port _port_list
+    _port_list="$(zapret2_filter_ports)"
+    _port="$(zapret2_nft_port_spec)"
     local _ct_mark="0x00040000"
     local _combined_mark
     printf -v _combined_mark '0x%08x' "$(( _fwmark | _ct_mark ))"
@@ -1180,7 +1240,7 @@ zapret2_apply_nft() {
         [ -z "$_limit" ] || nft "add rule ip $_table forward ${_limit} counter accept"
         nft "add rule ip $_table forward ${_daddr_match}meta mark and $_fwmark == 0x00000000 tcp dport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
         nft "add rule ip $_table forward ${_saddr_match}meta mark and $_fwmark == 0x00000000 tcp sport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
-        log_success "NFT таблица ${_table} применена для Docker bridge (forward: порт=${_port} qnum=${ZAPRET2_QNUM} fwmark=${_fwmark} ctmark=${_ct_mark})"
+        log_success "NFT таблица ${_table} применена для Docker bridge (forward: порты=${_port_list} qnum=${ZAPRET2_QNUM} fwmark=${_fwmark} ctmark=${_ct_mark})"
     else
         nft "add chain ip $_table postrouting { type filter hook postrouting priority srcnat + 1; policy accept; }"
         if [ "${ZAPRET2_PROFILE:-v1}" = "v1" ]; then
@@ -1196,7 +1256,7 @@ zapret2_apply_nft() {
         fi
         [ -z "$_limit" ] || nft "add rule ip $_table prerouting ${_limit} counter accept"
         nft "add rule ip $_table prerouting meta mark and $_fwmark == 0x00000000 tcp dport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
-        log_success "NFT таблица ${_table} применена (порт=${_port} qnum=${ZAPRET2_QNUM} fwmark=${_fwmark} ctmark=${_ct_mark} профиль=${ZAPRET2_PROFILE:-v1})"
+        log_success "NFT таблица ${_table} применена (порты=${_port_list} qnum=${ZAPRET2_QNUM} fwmark=${_fwmark} ctmark=${_ct_mark} профиль=${ZAPRET2_PROFILE:-v1})"
     fi
 
     zapret2_conntrack_acct
@@ -1416,17 +1476,21 @@ zapret2_install() {
 
     # ── Запрос порта ──────────────────────────────────────────
     echo ""
-    echo -en "  ${NC}${BOLD}Введите порт для Zapret2 fix ${GREEN}${BOLD}(По умолчанию Enter - 443 порт)${NC}${BOLD}:${NC} "
+    echo -en "  ${NC}${BOLD}Введите порт для Zapret2 fix ${GREEN}${BOLD}(Enter - 443; можно список: 443, 9443)${NC}${BOLD}:${NC} "
     local _user_port; { read -r _user_port </dev/tty; } 2>/dev/null || true
+    _user_port="${_user_port//[[:space:]]/}"
     if [ -z "$_user_port" ]; then
         _user_port="443"
-    elif ! [[ "$_user_port" =~ ^[0-9]+$ ]] || [ "$_user_port" -lt 1 ] || [ "$_user_port" -gt 65535 ]; then
+    elif ! zapret2_validate_extra_ports "$_user_port"; then
         log_error "Некорректный порт. Использую 443"
         _user_port="443"
     fi
-    SERVER_PORT="$_user_port"
+    case "$_user_port" in
+        *,*) SERVER_PORT="${_user_port%%,*}"; ZAPRET2_EXTRA_PORTS="${_user_port#*,}" ;;
+        *)   SERVER_PORT="$_user_port"; ZAPRET2_EXTRA_PORTS="" ;;
+    esac
     save_settings
-    log_info "Порт установлен: ${SERVER_PORT}"
+    log_info "Порты установлены: $(zapret2_filter_ports)"
 
     # ── Профиль Zapret2 ──────────────────────────────────────
     echo ""
@@ -2180,22 +2244,30 @@ EOF
 zapret2_install_auto() {
     local port="${1:-443}"
     local profile="${2:-v1}"
+    port="${port//[[:space:]]/}"
     case "$profile" in
         v1|v2) ;;
         *) profile="v1" ;;
     esac
     echo ""
-    log_info "Автоустановка Zapret2 на порт $port (профиль $profile)..."
+    log_info "Автоустановка Zapret2 на порты $port (профиль $profile)..."
 
     zapret2_ensure_nft auto || return 1
 
     load_settings
+    if ! zapret2_validate_extra_ports "$port"; then
+        log_error "Некорректный порт или список портов: $port"
+        return 1
+    fi
     if [ "$profile" = "v2" ] && { ! zapret2_validate_v2 || ! zapret2_validate_v2_extra; }; then
         log_error "Параметры v2 некорректны: нужно 1 <= len < win <= 1400, release 1..65535, MSS 64..1460 (win=${ZAPRET2_V2_WIN} len=${ZAPRET2_V2_LEN} release=${ZAPRET2_V2_RELEASE} mss=${ZAPRET2_V2_IOS_MSS})"
         return 1
     fi
 
-    SERVER_PORT="$port"
+    case "$port" in
+        *,*) SERVER_PORT="${port%%,*}"; ZAPRET2_EXTRA_PORTS="${port#*,}" ;;
+        *)   SERVER_PORT="$port"; ZAPRET2_EXTRA_PORTS="" ;;
+    esac
     ZAPRET2_PROFILE="$profile"
     save_settings
 
@@ -2246,14 +2318,14 @@ zapret2_install_auto() {
     # Менеджер показывает порт из этого файла; пишем его здесь, чтобы путь
     # через меню и через CLI вели себя одинаково.
     mkdir -p "$(dirname "$PORT_FILE")"
-    echo "$port" >"$PORT_FILE"
+    echo "$SERVER_PORT" >"$PORT_FILE"
 
     # Проверка и автоматическая корректировка wscale (только для v1)
     if [ "$ZAPRET2_PROFILE" = "v1" ]; then
         zapret2_check_wscale "auto"
     fi
 
-    log_success "Zapret2 успешно установлен на порт $port (профиль $ZAPRET2_PROFILE)"
+    log_success "Zapret2 успешно установлен на порты $(zapret2_filter_ports) (профиль $ZAPRET2_PROFILE)"
 }
 
 # ── Загрузка настроек при старте ────────────────────────────

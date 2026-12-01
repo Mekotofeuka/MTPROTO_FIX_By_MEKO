@@ -1036,6 +1036,19 @@ _is_host() {
         [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
 }
 
+# Порт или список портов через запятую: 443, 9443, 9000-9100.
+_is_port_list() {
+    local _x="$1" _item _a _b
+    [[ "$_x" =~ ^[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?)*$ ]] || return 1
+    local IFS=,
+    for _item in $_x; do
+        _a="${_item%%-*}"
+        _b="${_item##*-}"
+        [ "$((10#$_a))" -ge 1 ] && [ "$((10#$_a))" -le 65535 ] || return 1
+        [ "$((10#$_b))" -ge "$((10#$_a))" ] && [ "$((10#$_b))" -le 65535 ] || return 1
+    done
+}
+
 _invalid_arg() {
     echo -e "  ${RED}[✗]${NC} ${1}: недопустимое значение '${2}'"
     echo -e "  ${DIM}${3}${NC}"
@@ -1114,7 +1127,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         -fix-port)
-            if [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -ge 1 ] && [ "$2" -le 65535 ]; then
+            if _is_port_list "$2"; then
                 FIX_PORT="$2"
                 shift 2
             else
@@ -1183,7 +1196,7 @@ while [[ $# -gt 0 ]]; do
             echo -e "    -fix                   установить фикс"
             echo -e "    -fix-type {v2|v3|v4|nft}   тип фикса (по умолчанию v3)"
             echo -e "    -fix-profile {v1|v2}   профиль zapret2 (только с -fix-type v4; по умолчанию v1)"
-            echo -e "    -fix-port <порт>       порт для фикса (если не указан, берётся из -port или спросится)"
+            echo -e "    -fix-port <порт>       порт для фикса (v4: можно список 443,9443; иначе берётся из -port)"
             echo -e "    -port <порт>           порт для прокси (и для фикса, если не задан -fix-port)"
             echo -e "    -domain <домен>        SNI домен для прокси (по умолчанию ozon.ru)"
             echo -e "    -version <версия>      версия Telemt (по умолчанию последняя)"
@@ -1377,10 +1390,11 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
                         FIX_PORT=""
                     fi
                     [ -z "$FIX_PORT" ] && FIX_PORT="443"
-                    if [[ "$FIX_PORT" =~ ^[0-9]+$ ]] && [ "$FIX_PORT" -ge 1 ] && [ "$FIX_PORT" -le 65535 ]; then
+                    FIX_PORT="${FIX_PORT//[[:space:]]/}"
+                    if _is_port_list "$FIX_PORT"; then
                         break
                     fi
-                    echo -e "  ${RED}[✗]${NC} Неверный порт: ${FIX_PORT} (нужно 1-65535)." >&2
+                    echo -e "  ${RED}[✗]${NC} Неверный порт: ${FIX_PORT} (порт 1-65535 или список: 443, 9443)." >&2
                     FIX_PORT=""
                 done
             fi
@@ -1630,6 +1644,15 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
     # ── 4. Установка фикса ──────────────────────────────────
 
     if [[ -n "$FLAG_FIX" && -z "$FLAG_NO_FIX" ]]; then
+        if [[ "$FIX_PORT" == *,* ]]; then
+            case "$FIX_TYPE" in
+                v4|zapret2) ;;
+                *)
+                    log_error "Несколько портов поддерживает только фикс Zapret2 (v4)"
+                    exit 1
+                    ;;
+            esac
+        fi
         echo "" >&2
         log_info "Установка фикса типа $FIX_TYPE на порт $FIX_PORT..."
 
