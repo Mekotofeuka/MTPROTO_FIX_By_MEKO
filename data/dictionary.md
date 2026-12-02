@@ -96,8 +96,13 @@ _Лаунчер в свою очередь позволяет использов
 
 Графическое описание работы фикса (нажми на картинку — откроется во весь экран):
 
+**V3 fix: SYN-фильтр iptables** — u32-проверка опций TCP, mark 0x400 для iOS, лимит 54 SYN/мин на IP, превышение — REJECT tcp-reset.
+
 <p><a href="../docs/images/v3fix.png"><img src="../docs/images/v3fix.png" width="680" alt="V3 fix: SYN-фильтр"></a></p>
-<p><a href="../docs/images/zapret2v3.png"><img src="../docs/images/zapret2v3.png" width="680" alt="Zapret2 v3: paws"></a></p>
+
+**Zapret2 v3: paws** — SYN+ACK с окном 500, фейки после подтверждения, ClientHello режется по 500 с буфером, ServerHello — первые 8 КБ по 92 байта.
+
+<p><a href="../docs/images/zapret2v3.png"><img src="../docs/images/zapret2v3.png" width="860" alt="Zapret2 v3: paws"></a></p>
 
 
 
