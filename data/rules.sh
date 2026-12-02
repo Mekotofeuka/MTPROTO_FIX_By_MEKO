@@ -816,13 +816,13 @@ install_syn_fix() {
         echo -e "  ${BOLD}Выберите вариант правил ниже"
         echo -e "  ${DIM}══════════════════════════════════════════════"
         echo ""
-        echo -e "  ${YELLOW}[1]${NC}  ${BOLD}V3 фикс iptables${NC} (Разделение устройств с помощью u32 по байтам из пакета) - ${BOLD}(Универсальный, частично устарел)${NC}"
+        echo -e "  ${YELLOW}[1]${NC}  ${BOLD}V3 фикс iptables${NC} (Разделение устройств по байтам из пакета) - ${BOLD}(Универсальный, частично устарел)${NC}"
         echo -e "${DIM}  Если совпали байты -> это ios и принимаем пакеты без лимита"
         echo -e "${DIM}  Если не совпали байты -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
         echo -e ""
-        echo -e "  ${GREEN}[2]${NC}  ${BOLD}V4 фикс zapret2 ${NC} — ${GREEN}${BOLD}Рекомендуется${NC}${BOLD}, быстрый${NC}"
+        echo -e "  ${GREEN}[2]${NC}  ${BOLD}V4 фикс zapret2 ${NC} — ${GREEN}${BOLD}Рекомендуется, быстрый${NC}"
         echo -e "${DIM}  Работает с помощью zapret2 на уровне TCP-пакетов: ${NC}"
-        echo -e "${DIM}  disorder + badsum + window control (v1) / окно по wscale (v2 бета)${NC}"
+        echo -e "${DIM}  disorder + badsum + window control (v1) / окно по wscale (v2 бета) / paws (v3)${NC}"
         echo ""
         echo ""
         echo -e "  ${BOLD}Устаревшие версии${NC}"
@@ -830,8 +830,7 @@ install_syn_fix() {
         echo -e "  ${RED}[3]${NC}  ${BOLD}v2 фикс iptables${NC} (Разделение устройств определяя их TTL+Length)"
         echo -e "${DIM}  Если TTL <65 и length 64 -> это ios и принимаем пакеты без лимита"
         echo -e "${DIM}  Иначе -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
-        echo ""
-        echo -e "  ${RED}[4]${NC}  ${BOLD}v3 фикс nftables${GREEN}${BOLD} - рекомендуется (Совместим с Docker)${NC}"
+        echo -e "  ${RED}[4]${NC}  ${BOLD}v3 фикс nftables${NC} - (Совместим с Docker)"
         echo -e "${DIM}  Если совпали байты -> это ios и принимаем пакеты без лимита"
         echo -e "${DIM}  Если не совпали байты -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
         echo -e "  ${RED}[5]${NC}  ${BOLD}v2 фикс nftables${NC}${BOLD}${NC}${BOLD} (Совместим с Docker)"
@@ -886,25 +885,24 @@ install_syn_fix() {
         break
         done
 
-        # ── Порт спрашиваем после выбора фикса ────────────────
-        echo ""
-        echo -e "  ${BOLD}Введите порт для выбранного фикса ${DIM}(Например: 443; для Zapret2 можно список: 443,8443)"
-        echo -en "  ${NC}${BOLD}Ввод ${GREEN}${BOLD}(По умолчанию Enter - 443, 0 - выход)${NC}${BOLD}:${NC}"
-        if { : </dev/tty; } 2>/dev/null; then
-            read -r ports_input </dev/tty
-        else
-            { read -r ports_input; } 2>/dev/null || true
-        fi
-        case "$ports_input" in
-            0|q|Q)
-                echo ""
-                log_info "Выход без установки фикса"
-                return 0
-                ;;
-        esac
-        [ -z "$ports_input" ] && ports_input="443"
-        if [ "$FIX_TYPE" = "zapret2" ]; then
-            ZAPRET2_PRESET_PORTS="$ports_input"
+        # ── Порт спрашиваем после выбора фикса (кроме Zapret2) ─
+        if [ "$FIX_TYPE" != "zapret2" ]; then
+            echo ""
+            echo -e "  ${BOLD}Введите порт для выбранного фикса ${DIM}(Например: 443)"
+            echo -en "  ${NC}${BOLD}Ввод ${GREEN}${BOLD}(По умолчанию Enter - 443, 0 - выход)${NC}${BOLD}:${NC}"
+            if { : </dev/tty; } 2>/dev/null; then
+                read -r ports_input </dev/tty
+            else
+                { read -r ports_input; } 2>/dev/null || true
+            fi
+            case "$ports_input" in
+                0|q|Q)
+                    echo ""
+                    log_info "Выход без установки фикса"
+                    return 0
+                    ;;
+            esac
+            [ -z "$ports_input" ] && ports_input="443"
         fi
     fi
 
@@ -929,7 +927,6 @@ install_syn_fix() {
                 log_error "Функция show_zapret2_menu недоступна (файл zapret2_fix.sh не загружен или повреждён)"
             fi
         fi
-        ZAPRET2_PRESET_PORTS=""
         return 0
     fi
 
