@@ -96,8 +96,8 @@ _Лаунчер в свою очередь позволяет использов
 
 Графическое описание работы фикса (нажми на картинку — откроется во весь экран):
 
-<a href="../docs/images/v3fix.png"><img src="../docs/images/v3fix.png" width="260" alt="V3 fix: SYN-фильтр"></a>
-<a href="../docs/images/zapret2v3.png"><img src="../docs/images/zapret2v3.png" width="260" alt="Zapret2 v3: paws"></a>
+<p><a href="../docs/images/v3fix.png"><img src="../docs/images/v3fix.png" width="680" alt="V3 fix: SYN-фильтр"></a></p>
+<p><a href="../docs/images/zapret2v3.png"><img src="../docs/images/zapret2v3.png" width="680" alt="Zapret2 v3: paws"></a></p>
 
 
 
