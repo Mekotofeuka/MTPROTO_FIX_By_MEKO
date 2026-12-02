@@ -41,7 +41,7 @@ _MEKO использует на данный момент [более точну
 **Чтобы починить в 1 клик просто вставь команду на сервере:**
   
 ```Bash
-curl -fsSL https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main/install.sh | sudo bash -s -- -fix -fix-port 443 -fix-type v3
+curl -fsSL https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main/install.sh | sudo bash -s -- -fix -fix-port 443 -fix-type v4 -fix-profile v3
 ```
   
 **При необходимости порт измени на тот, где стоит твой прокси, по умолчанию выставлен 443**
