@@ -331,13 +331,25 @@ zapret2_limit_match() {
 
 # Потолку нужен учёт пакетов conntrack: без него правило молча не срабатывает.
 # Новые ядра включают учёт сами, старые — нет.
+# На чистом сервере без Docker модуль conntrack ещё не загружен,
+# поэтому /proc/sys/net/netfilter отсутствует и sysctl падает.
+zapret2_conntrack_module() {
+    [ -e /proc/sys/net/netfilter/nf_conntrack_acct ] && return 0
+    modprobe nf_conntrack 2>/dev/null || true
+    modprobe nf_conntrack_netlink 2>/dev/null || true
+    [ -e /proc/sys/net/netfilter/nf_conntrack_acct ]
+}
+
 zapret2_conntrack_acct() {
     if [ "${ZAPRET2_PROFILE:-v1}" = "v3" ]; then
+        zapret2_conntrack_module ||
+            { log_error "Zapret2: модуль conntrack недоступен — правила v3 не применить"; return 1; }
         sysctl -w net.netfilter.nf_conntrack_acct=1 >/dev/null ||
             { log_error "Zapret2: не удалось включить учёт пакетов conntrack"; return 1; }
         return 0
     fi
     [ -n "$(zapret2_limit_match)" ] || return 0
+    zapret2_conntrack_module || true
     sysctl -w net.netfilter.nf_conntrack_acct=1 >/dev/null 2>&1 || true
 }
 
@@ -1390,6 +1402,8 @@ CONTAINER="${_container}"
 
 # Учёт пакетов conntrack обязателен для правил v3.
 if [ "\$PROFILE" = v3 ]; then
+    modprobe nf_conntrack 2>/dev/null || true
+    modprobe nf_conntrack_netlink 2>/dev/null || true
     sysctl -w net.netfilter.nf_conntrack_acct=1 >/dev/null || {
         echo "Zapret2: не удалось включить учёт пакетов conntrack" >&2
         exit 1
