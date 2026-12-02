@@ -254,6 +254,7 @@ ZAPRET2_SERVICE_ENABLED="false"
 WATCHER_SCRIPT="/usr/local/sbin/mtpr-zapret2-watch.sh"
 WATCHER_UNIT="mtpr-zapret2-watch.service"
 DETECTED_NETWORK_MODE="host"
+DETECTED_NETWORK_READY="false"
 DETECTED_CONTAINER=""
 
 # ── Проверка статуса Zapret2 ────────────────────────────────
@@ -331,8 +332,18 @@ zapret2_limit_match() {
 # Потолку нужен учёт пакетов conntrack: без него правило молча не срабатывает.
 # Новые ядра включают учёт сами, старые — нет.
 zapret2_conntrack_acct() {
+    if [ "${ZAPRET2_PROFILE:-v1}" = "v3" ]; then
+        sysctl -w net.netfilter.nf_conntrack_acct=1 >/dev/null ||
+            { log_error "Zapret2: не удалось включить учёт пакетов conntrack"; return 1; }
+        return 0
+    fi
     [ -n "$(zapret2_limit_match)" ] || return 0
     sysctl -w net.netfilter.nf_conntrack_acct=1 >/dev/null 2>&1 || true
+}
+
+# Трафик до контейнера идёт через forward, хост-порт может отличаться от порта контейнера.
+zapret2_is_bridge_target() {
+    [ "${DETECTED_NETWORK_MODE:-}" = "bridge" ] || [ "${NFT_HOOK:-input}" = "forward" ]
 }
 
 # ── Проверка наличия следов неудачной установки ────────────
@@ -505,10 +516,37 @@ zapret2_download_bundle() {
     log_success "zapret2 ${_ver} установлен в ${ZAPRET2_DIR}"
 }
 
+# В bridge DNAT меняет порт между forward и postrouting: для v3 фильтр
+# должен видеть и внешний порт, а не только порт контейнера.
+zapret2_v3_bridge_filter_ports() {
+    local _ports="$1"
+    if ! zapret2_is_bridge_target || [ -z "${DETECTED_CONTAINER:-}" ]; then
+        printf '%s\n' "$_ports"
+        return
+    fi
+    { docker inspect -f '{{range $port, $binds := .NetworkSettings.Ports}}{{range $binds}}{{printf "%s %s\n" $port .HostPort}}{{end}}{{end}}' \
+        "$DETECTED_CONTAINER" 2>/dev/null || true; } | awk -v ports="$_ports" '
+        BEGIN { n = split(ports, list, ","); printf "%s", ports }
+        $1 ~ /^[0-9]+\/tcp$/ && $2 ~ /^[0-9]+$/ && !seen[$2] {
+            sub(/\/tcp$/, "", $1)
+            for (i = 1; i <= n; i++) {
+                split(list[i], range, "-")
+                if ($1 + 0 >= range[1] + 0 && $1 + 0 <= (range[2] == "" ? range[1] : range[2]) + 0) {
+                    if ($1 != $2) printf ",%s", $2
+                    seen[$2] = 1
+                    break
+                }
+            }
+        }
+        END { printf "\n" }'
+}
+
 # ── Запись конфига Zapret2 (использует SERVER_PORT) ────────
 zapret2_write_conf() {
     local _port
+    [ "$DETECTED_NETWORK_READY" = "true" ] || detect_network_mode
     _port="$(zapret2_filter_ports)"
+    [ "${ZAPRET2_PROFILE:-v1}" = "v3" ] && _port="$(zapret2_v3_bridge_filter_ports "$_port")"
     mkdir -p "$ZAPRET2_ETC_DIR"
     local _debug_line=""
     if [ "${ZAPRET2_DEBUG:-false}" = "true" ]; then
@@ -527,8 +565,9 @@ zapret2_write_conf() {
     fi
 
     if [ "${ZAPRET2_PROFILE:-v1}" = "v3" ]; then
-        local _ios="split"
+        local _ios="split" _bridge=""
         [ "$ZAPRET2_IOS" = "normal" ] && _ios="all"
+        zapret2_is_bridge_target && _bridge=":bridge=1"
         cat > "$ZAPRET2_CONF" << EOF
 --qnum ${ZAPRET2_QNUM}
 --fwmark=${ZAPRET2_FWMARK}
@@ -541,7 +580,7 @@ ${_exclude_line}
 --out-range=${_out}
 --in-range=${_in}
 --payload-disable=all
---lua-desync=paws:mode=ts:hold=${ZAPRET2_V3_HOLD}:total=${ZAPRET2_V3_TOTAL}:seg=1300:tsback=120000:seqoff=1073741824:sh=${ZAPRET2_V3_CHOP}:shlimit=8192:ios=${_ios}
+--lua-desync=paws:mode=ts:hold=${ZAPRET2_V3_HOLD}:total=${ZAPRET2_V3_TOTAL}:seg=1300:tsback=120000:seqoff=1073741824:sh=${ZAPRET2_V3_CHOP}:shlimit=8192:ios=${_ios}${_bridge}
 --new
 EOF
     else
@@ -614,8 +653,8 @@ zapret2_filter_ports() {
 
 # Для nft: один порт как есть, несколько — в фигурных скобках.
 zapret2_nft_port_spec() {
-    local _list
-    _list="$(zapret2_filter_ports)"
+    local _list="${1:-}"
+    [ -n "$_list" ] || _list="$(zapret2_filter_ports)"
     if [[ "$_list" == *,* ]]; then
         printf '{ %s }\n' "${_list//,/, }"
     else
@@ -1014,6 +1053,8 @@ local DEF_SH = ${_chop}
 local DEF_SHLIMIT = 8192
 local DEF_BANNER = "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n"
 local TAIL_CAP = 8192
+local bridge_pending = {}
+local bridge_count, bridge_sweep_at = 0, 0
 
 -- string.unpack в песочнице nfqws2 недоступен — считаем байты вручную.
 local function u32be(d, pos)
@@ -1032,6 +1073,48 @@ local function is_ios_syn(tcp)
 	if n == 8 and o[8].kind == 0 then n = 7 end
 	return n == 7 and o[1].kind == 2 and o[2].kind == 1 and o[3].kind == 3 and
 		o[4].kind == 1 and o[5].kind == 1 and o[6].kind == 8 and o[7].kind == 4
+end
+
+local function bridge_state(dis, state, outgoing, flags)
+	local tcp = dis.tcp
+	local syn = bitand(flags, TH_SYN + TH_ACK)
+	if syn ~= TH_SYN and syn ~= TH_SYN + TH_ACK then return state.bridge_flow end
+	local now = os.time()
+	if now >= bridge_sweep_at then
+		for key, entry in pairs(bridge_pending) do
+			if entry.expires <= now then
+				bridge_pending[key], bridge_count = nil, bridge_count - 1
+			end
+		end
+		bridge_sweep_at = now + 5
+	end
+	if not outgoing and syn == TH_SYN then
+		if state.bridge_flow then return state.bridge_flow end
+		local key = dis.ip.ip_src .. ":" .. tcp.th_sport .. ":" .. ((tcp.th_seq + 1) % SEQ_SPACE)
+		local entry = bridge_pending[key]
+		if entry then
+			entry.flow = nil
+			return nil
+		end
+		if bridge_count < 4096 then
+			local flow = {}
+			bridge_pending[key] = { flow = flow, expires = now + 30 }
+			bridge_count = bridge_count + 1
+			state.bridge_flow = flow
+			return flow
+		end
+		return nil
+	end
+	if outgoing and syn == TH_SYN + TH_ACK then
+		local key = dis.ip.ip_dst .. ":" .. tcp.th_dport .. ":" .. tcp.th_ack
+		local entry = bridge_pending[key]
+		local flow = entry and entry.expires > now and entry.flow
+		if flow and (not state.bridge_flow or state.bridge_flow == flow) then
+			bridge_pending[key], bridge_count = nil, bridge_count - 1
+			state.bridge_flow = flow
+		end
+		return state.bridge_flow
+	end
 end
 
 local function ts_shift(dis, delta)
@@ -1068,7 +1151,7 @@ local function fake_desync(desync, dis)
 	}
 end
 
-local function send_fakes(desync, state, opt)
+local function send_fakes(desync, opt)
 	local dis = deepcopy(desync.dis)
 	local ok
 	if opt.mode == "badseq" then
@@ -1077,6 +1160,7 @@ local function send_fakes(desync, state, opt)
 	else
 		ok = ts_shift(dis, opt.tsback)
 	end
+	if not ok then return 0 end
 	dis.payload = ""
 	local fake = {
 		dis = dis,
@@ -1114,12 +1198,13 @@ end
 local function stash(state, dis, payload, seq_off)
 	if not state.paws_pending then state.paws_pending = {} end
 	local used = state.paws_bytes or 0
-	if used + #payload > TAIL_CAP then return end
+	if used + #payload > TAIL_CAP then return false end
 	local d = deepcopy(dis)
 	d.payload = payload
-	if seq_off and seq_off ~= 0 then d.tcp.th_seq = d.tcp.th_seq + seq_off end
+	d.tcp.th_seq = (d.tcp.th_seq + seq_off) % SEQ_SPACE
 	table.insert(state.paws_pending, { dis = d })
 	state.paws_bytes = used + #payload
+	return true
 end
 
 function paws(ctx, desync)
@@ -1129,6 +1214,11 @@ function paws(ctx, desync)
 	if not tcp or not state then return VERDICT_PASS end
 	local flags = tcp.th_flags
 	if bitand(flags, TH_FIN + TH_RST) ~= 0 then return VERDICT_PASS end
+	-- DNAT меняет адрес/порт между forward и postrouting.
+	if desync.arg.bridge and dis.ip then
+		state = bridge_state(dis, state, desync.outgoing, flags)
+		if not state then return VERDICT_PASS end
+	end
 	local payload = dis.payload or ""
 	local hold = tonumber(desync.arg.hold) or DEF_HOLD
 	local mode = desync.arg.mode or "ts"
@@ -1166,7 +1256,7 @@ function paws(ctx, desync)
 				and bitand(flags, TH_ACK) ~= 0 then
 			local acked = (tcp.th_ack - (state.paws_client0 or 0)) % SEQ_SPACE
 			if state.paws_client0 and acked >= hold then
-				send_fakes(desync, state, {
+				send_fakes(desync, {
 					mode = state.paws_effmode or mode,
 					total = tonumber(desync.arg.total) or DEF_TOTAL,
 					seg = tonumber(desync.arg.seg) or DEF_SEG,
@@ -1186,7 +1276,9 @@ function paws(ctx, desync)
 			local offset = (tcp.th_seq - (state.paws_sisn + 1)) % SEQ_SPACE
 			if sh > 0 and offset < lim then
 				for off = 0, #payload - 1, sh do
-					rawsend_payload_segmented(desync, payload:sub(off + 1, off + sh), off)
+					if not rawsend_payload_segmented(desync, payload:sub(off + 1, off + sh), off) then
+						return VERDICT_PASS
+					end
 				end
 				DLOG("paws: sh chopped "..#payload.." by "..sh.." at "..offset)
 				return VERDICT_DROP
@@ -1208,15 +1300,17 @@ function paws(ctx, desync)
 	local offset = (tcp.th_seq - state.paws_client0) % SEQ_SPACE
 	if not state.paws_hold then
 		if offset ~= 0 or #payload <= hold then return VERDICT_PASS end
-		state.paws_hold = true
 		local head = payload:sub(1, hold)
 		if not rawsend_payload_segmented(desync, head) then return VERDICT_PASS end
-		if #payload > hold then stash(state, dis, payload:sub(hold + 1), hold) end
+		if not stash(state, dis, payload:sub(hold + 1), hold) then return VERDICT_PASS end
+		state.paws_hold = true
 		DLOG("paws: hold "..hold.." of "..#payload)
 		return VERDICT_DROP
 	end
-	stash(state, dis, payload, 0)
-	return VERDICT_DROP
+	if stash(state, dis, payload, 0) then return VERDICT_DROP end
+	state.paws_ready = true
+	flush_tail(desync, state)
+	return VERDICT_PASS
 end
 LUAEOF
     [ "$?" -eq 0 ] || return 1
@@ -1264,11 +1358,12 @@ zapret2_write_service() {
     local _combined_mark
     printf -v _combined_mark '0x%08x' "$(( ZAPRET2_FWMARK | _ct_mark ))"
 
-    detect_network_mode
+    [ "$DETECTED_NETWORK_READY" = "true" ] || detect_network_mode
     local _is_bridge="false"
     if [ "${DETECTED_NETWORK_MODE:-}" = "bridge" ] || [ "${NFT_HOOK:-input}" = "forward" ]; then
         _is_bridge="true"
     fi
+    [ "${ZAPRET2_PROFILE:-v1}" = "v3" ] && _port="$(zapret2_nft_port_spec "$(zapret2_v3_bridge_filter_ports "$(zapret2_filter_ports)")")"
     local _is_precise="false"
     if [ "${DOCKER_BRIDGE_MODE:-simple}" = "precise" ]; then
         _is_precise="true"
@@ -1284,6 +1379,7 @@ FWMARK="${ZAPRET2_FWMARK}"
 PORT="${_port}"
 QNUM="${ZAPRET2_QNUM}"
 PROFILE="${ZAPRET2_PROFILE:-v1}"
+V3_RULES_REV=3
 CT_MARK="${_ct_mark}"
 COMBINED_MARK="${_combined_mark}"
 # Потолок пакетов соединения в очереди; пусто — без потолка.
@@ -1291,6 +1387,14 @@ LIMIT_MATCH="$(zapret2_limit_match)"
 IS_BRIDGE="${_is_bridge}"
 IS_PRECISE="${_is_precise}"
 CONTAINER="${_container}"
+
+# Учёт пакетов conntrack обязателен для правил v3.
+if [ "\$PROFILE" = v3 ]; then
+    sysctl -w net.netfilter.nf_conntrack_acct=1 >/dev/null || {
+        echo "Zapret2: не удалось включить учёт пакетов conntrack" >&2
+        exit 1
+    }
+fi
 
 # Удаляем старую таблицу если есть
 nft delete table ip "\$TABLE" 2>/dev/null || true
@@ -1314,19 +1418,21 @@ fi
 if [ "\$IS_BRIDGE" = "true" ]; then
     DADDR_MATCH=""
     SADDR_MATCH=""
+    REPLY_ADDR=""
     if [ "\$IS_PRECISE" = "true" ] && [ -n "\$CONTAINER" ]; then
         CIP=""
         for i in \$(seq 1 30); do
             RUNNING="\$(docker inspect -f '{{.State.Running}}' "\$CONTAINER" 2>/dev/null || true)"
             if [ "\$RUNNING" = "true" ]; then
-                CIP="\$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{"\n"}}{{end}}' "\$CONTAINER" 2>/dev/null | awk 'NF {print; exit}')"
+                CIP="\$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{"\n"}}{{end}}' "\$CONTAINER" 2>/dev/null | awk 'NF' | paste -sd ',' -)"
                 [ -n "\$CIP" ] && break
             fi
             sleep 1
         done
         if [ -n "\$CIP" ]; then
-            DADDR_MATCH="ip daddr \$CIP "
-            SADDR_MATCH="ip saddr \$CIP "
+            DADDR_MATCH="ip daddr { \$CIP } "
+            SADDR_MATCH="ip saddr { \$CIP } "
+            REPLY_ADDR="ct reply ip saddr { \$CIP } "
             echo "MEKO MTProto: zapret2 bridge precise, IP контейнера \$CIP"
         else
             echo "MEKO MTProto: не удалось определить IP контейнера \$CONTAINER, правила без ip daddr/saddr" >&2
@@ -1334,28 +1440,45 @@ if [ "\$IS_BRIDGE" = "true" ]; then
     fi
 
     nft "add chain ip \$TABLE forward { type filter hook forward priority mangle; policy accept; }"
-    nft "add rule ip \$TABLE forward ct state invalid counter drop"
+    [ "\$PROFILE" = v3 ] || nft "add rule ip \$TABLE forward ct state invalid counter drop"
     if [ "\$PROFILE" = "v1" ]; then
         nft "add rule ip \$TABLE forward ct mark \$CT_MARK counter accept"
     fi
     [ -z "\$LIMIT_MATCH" ] || nft "add rule ip \$TABLE forward \$LIMIT_MATCH counter accept"
-    nft "add rule ip \$TABLE forward \${DADDR_MATCH}meta mark and \$FWMARK == 0x00000000 tcp dport \$PORT counter queue num \$QNUM bypass"
-    nft "add rule ip \$TABLE forward \${SADDR_MATCH}meta mark and \$FWMARK == 0x00000000 tcp sport \$PORT counter queue num \$QNUM bypass"
+    if [ "\$PROFILE" = v3 ]; then
+        nft "add rule ip \$TABLE forward \${DADDR_MATCH}tcp dport \$PORT ct state invalid counter drop"
+        nft "add rule ip \$TABLE forward \${SADDR_MATCH}tcp sport \$PORT ct state invalid counter drop"
+        nft "add rule ip \$TABLE forward \${DADDR_MATCH}meta mark and \$FWMARK == 0x00000000 tcp dport \$PORT ct direction original ct original packets 1-40 counter queue num \$QNUM bypass"
+        nft "add chain ip \$TABLE postrouting { type filter hook postrouting priority srcnat + 1; policy accept; }"
+        nft "add rule ip \$TABLE postrouting meta iif != 0 meta mark and \$FWMARK == 0x00000000 meta l4proto tcp ct direction reply \${REPLY_ADDR}ct reply proto-src \$PORT ct reply packets 1-40 counter queue num \$QNUM bypass"
+    else
+        nft "add rule ip \$TABLE forward \${DADDR_MATCH}meta mark and \$FWMARK == 0x00000000 tcp dport \$PORT counter queue num \$QNUM bypass"
+        nft "add rule ip \$TABLE forward \${SADDR_MATCH}meta mark and \$FWMARK == 0x00000000 tcp sport \$PORT counter queue num \$QNUM bypass"
+    fi
 else
     nft "add chain ip \$TABLE postrouting { type filter hook postrouting priority srcnat + 1; policy accept; }"
     if [ "\$PROFILE" = "v1" ]; then
         nft "add rule ip \$TABLE postrouting ct mark \$CT_MARK counter accept"
     fi
     [ -z "\$LIMIT_MATCH" ] || nft "add rule ip \$TABLE postrouting \$LIMIT_MATCH counter accept"
-    nft "add rule ip \$TABLE postrouting meta mark and \$FWMARK == 0x00000000 tcp sport \$PORT counter queue num \$QNUM bypass"
+    if [ "\$PROFILE" = v3 ]; then
+        nft "add rule ip \$TABLE postrouting meta mark and \$FWMARK == 0x00000000 tcp sport \$PORT ct direction reply ct reply packets 1-40 counter queue num \$QNUM bypass"
+    else
+        nft "add rule ip \$TABLE postrouting meta mark and \$FWMARK == 0x00000000 tcp sport \$PORT counter queue num \$QNUM bypass"
+    fi
 
     nft "add chain ip \$TABLE prerouting { type filter hook prerouting priority mangle; policy accept; }"
-    nft "add rule ip \$TABLE prerouting ct state invalid counter drop"
+    [ "\$PROFILE" = v3 ] || nft "add rule ip \$TABLE prerouting ct state invalid counter drop"
     if [ "\$PROFILE" = "v1" ]; then
         nft "add rule ip \$TABLE prerouting ct mark \$CT_MARK counter accept"
     fi
     [ -z "\$LIMIT_MATCH" ] || nft "add rule ip \$TABLE prerouting \$LIMIT_MATCH counter accept"
-    nft "add rule ip \$TABLE prerouting meta mark and \$FWMARK == 0x00000000 tcp dport \$PORT counter queue num \$QNUM bypass"
+    if [ "\$PROFILE" = v3 ]; then
+        nft "add rule ip \$TABLE prerouting tcp dport \$PORT ct state invalid counter drop"
+        nft "add rule ip \$TABLE prerouting meta mark and \$FWMARK == 0x00000000 tcp dport \$PORT ct direction original ct original packets 1-40 counter queue num \$QNUM bypass"
+    else
+        nft "add rule ip \$TABLE prerouting meta mark and \$FWMARK == 0x00000000 tcp dport \$PORT counter queue num \$QNUM bypass"
+    fi
 fi
 
 echo "MEKO MTProto: NFT table \$TABLE applied (port=\$PORT qnum=\$QNUM fwmark=\$FWMARK ctmark=\$CT_MARK profile=\$PROFILE bridge=\$IS_BRIDGE precise=\$IS_PRECISE)"
@@ -1469,6 +1592,23 @@ docker_container_ip() {
     printf '%s\n' "$_cip"
 }
 
+# Все адреса контейнера: у него столько сетей, сколько подключено.
+docker_container_ips() {
+    local _container="$1" _running="" _cips="" _i
+    [ -n "$_container" ] || return 1
+    command -v docker >/dev/null 2>&1 || return 1
+    for _i in $(seq 1 30); do
+        _running=$(docker inspect -f '{{.State.Running}}' "$_container" 2>/dev/null || true)
+        if [ "$_running" = "true" ]; then
+            _cips=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{"\n"}}{{end}}' "$_container" 2>/dev/null | awk 'NF' | paste -sd ',' -)
+            [ -n "$_cips" ] && break
+        fi
+        sleep 1
+    done
+    [ -n "$_cips" ] || return 1
+    printf '%s\n' "$_cips"
+}
+
 # ── Определение режима сети и Docker-контейнера прокси ──────
 # Заполняет DETECTED_NETWORK_MODE (bridge|host) и DETECTED_CONTAINER.
 # Мостовой режим: явно задан NFT_HOOK=forward либо найден контейнер,
@@ -1476,6 +1616,7 @@ docker_container_ip() {
 detect_network_mode() {
     DETECTED_NETWORK_MODE="host"
     DETECTED_CONTAINER=""
+    DETECTED_NETWORK_READY="true"
 
     if [ "${NFT_HOOK:-input}" = "forward" ]; then
         DETECTED_NETWORK_MODE="bridge"
@@ -1493,6 +1634,11 @@ detect_network_mode() {
     local _port="${SERVER_PORT:-443}"
     local _cid=""
     _cid=$(docker ps --filter "publish=${_port}" --format '{{.ID}}' 2>/dev/null | head -1)
+    if [ -z "$_cid" ]; then
+        # Порт может быть внутренним портом контейнера: внешний отличается
+        # (например, -p 8443:443). Тогда контейнер ищем по expose.
+        _cid=$(docker ps --filter "expose=${_port}" --format '{{.ID}}' 2>/dev/null | head -1)
+    fi
 
     if [ -n "$_cid" ]; then
         DETECTED_CONTAINER="$_cid"
@@ -1567,7 +1713,8 @@ zapret2_apply_nft() {
     local _fwmark="${ZAPRET2_FWMARK}"
     local _port _port_list
     _port_list="$(zapret2_filter_ports)"
-    _port="$(zapret2_nft_port_spec)"
+    [ "${ZAPRET2_PROFILE:-v1}" = "v3" ] && _port_list="$(zapret2_v3_bridge_filter_ports "$_port_list")"
+    _port="$(zapret2_nft_port_spec "$_port_list")"
     local _ct_mark="0x00040000"
     local _combined_mark
     printf -v _combined_mark '0x%08x' "$(( _fwmark | _ct_mark ))"
@@ -1579,6 +1726,8 @@ zapret2_apply_nft() {
         log_error "Порт не задан — невозможно применить NFT правила zapret2"
         return 1
     fi
+
+    zapret2_conntrack_acct || return 1
 
     nft delete table ip "$_table" 2>/dev/null || true
     nft add table ip "$_table"
@@ -1594,29 +1743,38 @@ zapret2_apply_nft() {
         nft "add rule ip $_table output meta mark and ${_combined_mark} == ${_combined_mark} ct mark set ${_ct_mark} counter accept"
     fi
 
-    detect_network_mode
+    [ "$DETECTED_NETWORK_READY" = "true" ] || detect_network_mode
     if [ "${DETECTED_NETWORK_MODE:-}" = "bridge" ] || [ "${NFT_HOOK:-input}" = "forward" ]; then
-        local _daddr_match="" _saddr_match=""
+        local _daddr_match="" _saddr_match="" _reply_addr=""
         if [ "${DOCKER_BRIDGE_MODE:-simple}" = "precise" ]; then
-            local _cip
-            _cip=$(docker_container_ip "$DETECTED_CONTAINER" 2>/dev/null || true)
-            if [ -n "$_cip" ]; then
-                _daddr_match="ip daddr ${_cip} "
-                _saddr_match="ip saddr ${_cip} "
-                log_info "Zapret2 bridge/precise: IP контейнера ${_cip}"
+            local _cips
+            _cips=$(docker_container_ips "$DETECTED_CONTAINER" 2>/dev/null || true)
+            if [ -n "$_cips" ]; then
+                _daddr_match="ip daddr { ${_cips} } "
+                _saddr_match="ip saddr { ${_cips} } "
+                _reply_addr="ct reply ip saddr { ${_cips} } "
+                log_info "Zapret2 bridge/precise: адреса контейнера ${_cips}"
             else
                 log_warning "Zapret2 bridge/precise: IP контейнера не определён, правила будут без ip daddr/saddr"
             fi
         fi
 
         nft "add chain ip $_table forward { type filter hook forward priority mangle; policy accept; }"
-        nft "add rule ip $_table forward ct state invalid counter drop"
+        [ "${ZAPRET2_PROFILE:-v1}" = "v3" ] || nft "add rule ip $_table forward ct state invalid counter drop"
         if [ "${ZAPRET2_PROFILE:-v1}" = "v1" ]; then
             nft "add rule ip $_table forward ct mark ${_ct_mark} counter accept"
         fi
         [ -z "$_limit" ] || nft "add rule ip $_table forward ${_limit} counter accept"
-        nft "add rule ip $_table forward ${_daddr_match}meta mark and $_fwmark == 0x00000000 tcp dport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
-        nft "add rule ip $_table forward ${_saddr_match}meta mark and $_fwmark == 0x00000000 tcp sport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
+        if [ "${ZAPRET2_PROFILE:-v1}" = "v3" ]; then
+            nft "add rule ip $_table forward ${_daddr_match}tcp dport ${_port} ct state invalid counter drop" || return 1
+            nft "add rule ip $_table forward ${_saddr_match}tcp sport ${_port} ct state invalid counter drop" || return 1
+            nft "add rule ip $_table forward ${_daddr_match}meta mark and $_fwmark == 0x00000000 tcp dport ${_port} ct direction original ct original packets 1-40 counter queue num ${ZAPRET2_QNUM} bypass" || return 1
+            nft "add chain ip $_table postrouting { type filter hook postrouting priority srcnat + 1; policy accept; }" || return 1
+            nft "add rule ip $_table postrouting meta iif != 0 meta mark and $_fwmark == 0x00000000 meta l4proto tcp ct direction reply ${_reply_addr}ct reply proto-src ${_port} ct reply packets 1-40 counter queue num ${ZAPRET2_QNUM} bypass" || return 1
+        else
+            nft "add rule ip $_table forward ${_daddr_match}meta mark and $_fwmark == 0x00000000 tcp dport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
+            nft "add rule ip $_table forward ${_saddr_match}meta mark and $_fwmark == 0x00000000 tcp sport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
+        fi
         log_success "NFT таблица ${_table} применена для Docker bridge (forward: порты=${_port_list} qnum=${ZAPRET2_QNUM} fwmark=${_fwmark} ctmark=${_ct_mark})"
     else
         nft "add chain ip $_table postrouting { type filter hook postrouting priority srcnat + 1; policy accept; }"
@@ -1624,15 +1782,24 @@ zapret2_apply_nft() {
             nft "add rule ip $_table postrouting ct mark ${_ct_mark} counter accept"
         fi
         [ -z "$_limit" ] || nft "add rule ip $_table postrouting ${_limit} counter accept"
-        nft "add rule ip $_table postrouting meta mark and $_fwmark == 0x00000000 tcp sport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
+        if [ "${ZAPRET2_PROFILE:-v1}" = "v3" ]; then
+            nft "add rule ip $_table postrouting meta mark and $_fwmark == 0x00000000 tcp sport ${_port} ct direction reply ct reply packets 1-40 counter queue num ${ZAPRET2_QNUM} bypass" || return 1
+        else
+            nft "add rule ip $_table postrouting meta mark and $_fwmark == 0x00000000 tcp sport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
+        fi
 
         nft "add chain ip $_table prerouting { type filter hook prerouting priority mangle; policy accept; }"
-        nft "add rule ip $_table prerouting ct state invalid counter drop"
+        [ "${ZAPRET2_PROFILE:-v1}" = "v3" ] || nft "add rule ip $_table prerouting ct state invalid counter drop"
         if [ "${ZAPRET2_PROFILE:-v1}" = "v1" ]; then
             nft "add rule ip $_table prerouting ct mark ${_ct_mark} counter accept"
         fi
         [ -z "$_limit" ] || nft "add rule ip $_table prerouting ${_limit} counter accept"
-        nft "add rule ip $_table prerouting meta mark and $_fwmark == 0x00000000 tcp dport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
+        if [ "${ZAPRET2_PROFILE:-v1}" = "v3" ]; then
+            nft "add rule ip $_table prerouting tcp dport ${_port} ct state invalid counter drop" || return 1
+            nft "add rule ip $_table prerouting meta mark and $_fwmark == 0x00000000 tcp dport ${_port} ct direction original ct original packets 1-40 counter queue num ${ZAPRET2_QNUM} bypass" || return 1
+        else
+            nft "add rule ip $_table prerouting meta mark and $_fwmark == 0x00000000 tcp dport ${_port} counter queue num ${ZAPRET2_QNUM} bypass"
+        fi
         log_success "NFT таблица ${_table} применена (порты=${_port_list} qnum=${ZAPRET2_QNUM} fwmark=${_fwmark} ctmark=${_ct_mark} профиль=${ZAPRET2_PROFILE:-v1})"
     fi
 
