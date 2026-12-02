@@ -810,60 +810,31 @@ install_syn_fix() {
             ports_input="443"
         fi
     else
-        echo ""
-        if { : </dev/tty; } 2>/dev/null; then
-            clear 2>/dev/null || true
-            echo -e ""
-            echo -e "  ${BOLD}Меню установки MTPRoto FIX V1.21"
-            echo -e "  ${DIM}═══════════════════════════════════════════════════════════════"
-            echo -e "  ${DIM}Для работы прокси на ios необходим корректно работающий домен"
-            echo -e "  ${DIM}Подробнее в data/dictionary.md в репозитории. (обязательно к прочтению)"
-            echo -e ""
-            echo -e "  ${NC}${BOLD}Введите порт для SYN FIX ${DIM}(Например: 443)"
-            echo -e "  ${NC}${BOLD}Либо введите порты через запятую ${DIM}(Например: 443,8443) "
-            echo -e ""
-            echo -en "  ${NC}${BOLD}Ввод ${GREEN}${BOLD}(По умолчанию Enter - 443, 0 - выход)${NC}${BOLD}:${NC}"
-            read -r ports_input </dev/tty
-        else
-            echo -e "  ${NC}${BOLD}Введите порт для SYN FIX ${DIM}(Например: 443)"
-            echo -e "  ${NC}${BOLD}Либо введите порты через запятую ${DIM}(Например: 443,8443) "
-            echo -e ""
-            echo -en "  ${NC}${BOLD}Ввод ${GREEN}${BOLD}(По умолчанию Enter - 443, 0 - выход)${NC}${BOLD}:${NC}"
-            { read -r ports_input; } 2>/dev/null || true
-        fi
-        case "$ports_input" in
-            0|q|Q)
-                echo ""
-                log_info "Выход без установки SYN FIX"
-                return 0
-                ;;
-        esac
-        if [ -z "$ports_input" ]; then
-            ports_input="443"
-        fi
-
         while true; do
         clear 2>/dev/null || true
         echo ""
         echo -e "  ${BOLD}Выберите вариант правил ниже"
         echo -e "  ${DIM}══════════════════════════════════════════════"
         echo ""
-        echo -e "  ${GREEN}[1]${NC}  ${BOLD}V3 фикс iptables${NC} (Разделение устройств с помощью u32 по байтам из пакета) — ${GREEN}${BOLD}рекомендуется (универсальный)${NC}"
-        echo -e "${DIM}  Если совпало -> это ios и принимаем пакеты без лимита"
-        echo -e "${DIM}  Если не совпало -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
+        echo -e "  ${YELLOW}[1]${NC}  ${BOLD}V3 фикс iptables${NC} (Разделение устройств с помощью u32 по байтам из пакета) - ${BOLD}(Универсальный, частично устарел)${NC}"
+        echo -e "${DIM}  Если совпали байты -> это ios и принимаем пакеты без лимита"
+        echo -e "${DIM}  Если не совпали байты -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
         echo -e ""
-        echo -e "  ${CYAN}[2]${NC}  ${BOLD}V4 фикс zapret2 ${NC} — быстрый ${NC}"
+        echo -e "  ${GREEN}[2]${NC}  ${BOLD}V4 фикс zapret2 ${NC} — ${GREEN}${BOLD}Рекомендуется${NC}${BOLD}, быстрый${NC}"
         echo -e "${DIM}  Работает с помощью zapret2 на уровне TCP-пакетов: ${NC}"
         echo -e "${DIM}  disorder + badsum + window control (v1) / окно по wscale (v2 бета)${NC}"
         echo ""
-        echo -e "  ${YELLOW}[3]${NC}  ${BOLD}v2 фикс iptables${NC} (Разделение устройств определяя их TTL+Length)"
+        echo ""
+        echo -e "  ${BOLD}Устаревшие версии${NC}"
+        echo -e "  ${DIM}══════════════════════════════════════════════"
+        echo -e "  ${RED}[3]${NC}  ${BOLD}v2 фикс iptables${NC} (Разделение устройств определяя их TTL+Length)"
         echo -e "${DIM}  Если TTL <65 и length 64 -> это ios и принимаем пакеты без лимита"
         echo -e "${DIM}  Иначе -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
         echo ""
-        echo -e "  ${GREEN}[4]${NC}  ${BOLD}v3 фикс nftables${GREEN}${BOLD} - рекомендуется (Совместим с Docker)${NC}"
-        echo -e "${DIM}  Если совпало -> это ios и принимаем пакеты без лимита"
-        echo -e "${DIM}  Если не совпало -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
-        echo -e "  ${YELLOW}[5]${NC}  ${BOLD}v2 фикс nftables${NC}${BOLD}${NC}${BOLD} (Совместим с Docker)"
+        echo -e "  ${RED}[4]${NC}  ${BOLD}v3 фикс nftables${GREEN}${BOLD} - рекомендуется (Совместим с Docker)${NC}"
+        echo -e "${DIM}  Если совпали байты -> это ios и принимаем пакеты без лимита"
+        echo -e "${DIM}  Если не совпали байты -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
+        echo -e "  ${RED}[5]${NC}  ${BOLD}v2 фикс nftables${NC}${BOLD}${NC}${BOLD} (Совместим с Docker)"
         echo -e "${DIM}  Если TTL <65 и length 64 -> это ios и принимаем пакеты без лимита"
         echo -e "${DIM}  Иначе -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
         echo ""
@@ -871,10 +842,10 @@ install_syn_fix() {
         echo -e "  ${CYAN}[0]${NC}  ${BOLD}Назад/Выход${NC} ${DIM}(ничего не устанавливать)${NC}"
         echo ""
         if { : </dev/tty; } 2>/dev/null; then
-            echo -en "  ${NC}${BOLD}Ввод (По умолчанию - ${GREEN}${BOLD}1 или enter${NC}${BOLD}):${NC} "
+            echo -en "  ${NC}${BOLD}Ввод (По умолчанию - ${GREEN}${BOLD}2 или enter${NC}${BOLD}):${NC} "
             read -r fix_choice </dev/tty
         else
-            echo -en "  ${NC}${BOLD}Ввод (${GREEN}${BOLD}По умолчанию - 1(Enter)${NC}${BOLD}):${NC} "
+            echo -en "  ${NC}${BOLD}Ввод (${GREEN}${BOLD}По умолчанию - 2(Enter)${NC}${BOLD}):${NC} "
             { read -r fix_choice; } 2>/dev/null || true
         fi
 
@@ -893,12 +864,12 @@ install_syn_fix() {
                 ;;
         esac
 
-        if [ -z "$fix_choice" ] || [ "$fix_choice" = "1" ]; then
-            FIX_TYPE="new"
-            log_info "Выбран v3 iptables"
-        elif [ "$fix_choice" = "2" ]; then
+        if [ -z "$fix_choice" ] || [ "$fix_choice" = "2" ]; then
             FIX_TYPE="zapret2"
             log_info "Выбран Zapret2 fix"
+        elif [ "$fix_choice" = "1" ]; then
+            FIX_TYPE="new"
+            log_info "Выбран v3 iptables"
         elif [ "$fix_choice" = "3" ]; then
             FIX_TYPE="old"
             log_info "Выбран v2 iptables"
@@ -909,11 +880,32 @@ install_syn_fix() {
             FIX_TYPE="docker_classic"
             log_info "Выбран v2 nftables"
         else
-            log_warning "Неверный выбор, используем первый вариант"
-            FIX_TYPE="new"
+            log_warning "Неверный выбор, используем вариант 2 (Zapret2)"
+            FIX_TYPE="zapret2"
         fi
         break
         done
+
+        # ── Порт спрашиваем после выбора фикса ────────────────
+        echo ""
+        echo -e "  ${BOLD}Введите порт для выбранного фикса ${DIM}(Например: 443; для Zapret2 можно список: 443,8443)"
+        echo -en "  ${NC}${BOLD}Ввод ${GREEN}${BOLD}(По умолчанию Enter - 443, 0 - выход)${NC}${BOLD}:${NC}"
+        if { : </dev/tty; } 2>/dev/null; then
+            read -r ports_input </dev/tty
+        else
+            { read -r ports_input; } 2>/dev/null || true
+        fi
+        case "$ports_input" in
+            0|q|Q)
+                echo ""
+                log_info "Выход без установки фикса"
+                return 0
+                ;;
+        esac
+        [ -z "$ports_input" ] && ports_input="443"
+        if [ "$FIX_TYPE" = "zapret2" ]; then
+            ZAPRET2_PRESET_PORTS="$ports_input"
+        fi
     fi
 
     # ── Если выбран Zapret2 fix в интерактивном режиме ────────
@@ -937,6 +929,7 @@ install_syn_fix() {
                 log_error "Функция show_zapret2_menu недоступна (файл zapret2_fix.sh не загружен или повреждён)"
             fi
         fi
+        ZAPRET2_PRESET_PORTS=""
         return 0
     fi
 

@@ -1851,10 +1851,14 @@ zapret2_install() {
         [[ "$_yn" =~ ^[nN]$ ]] && { log_info "Отменено"; return 0; }
     fi
 
-    # ── Запрос порта ──────────────────────────────────────────
-    echo ""
-    echo -en "  ${NC}${BOLD}Введите порт для Zapret2 fix ${GREEN}${BOLD}(Enter - 443; можно список: 443, 9443)${NC}${BOLD}:${NC} "
-    local _user_port; { read -r _user_port </dev/tty; } 2>/dev/null || true
+    # ── Запрос порта (или порт, выбранный в общем меню) ──────
+    local _user_port="${ZAPRET2_PRESET_PORTS:-}"
+    if [ -z "$_user_port" ]; then
+        echo ""
+        echo -en "  ${NC}${BOLD}Введите порт для Zapret2 fix ${GREEN}${BOLD}(Enter - 443; можно список: 443, 9443)${NC}${BOLD}:${NC} "
+        { read -r _user_port </dev/tty; } 2>/dev/null || true
+    fi
+    ZAPRET2_PRESET_PORTS=""
     _user_port="${_user_port//[[:space:]]/}"
     if [ -z "$_user_port" ]; then
         _user_port="443"
