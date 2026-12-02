@@ -888,7 +888,7 @@ install_syn_fix() {
         # ── Порт спрашиваем после выбора фикса (кроме Zapret2) ─
         if [ "$FIX_TYPE" != "zapret2" ]; then
             echo ""
-            echo -e "  ${BOLD}Введите порт для выбранного фикса ${DIM}(Например: 443)"
+            echo -e "  ${BOLD}Введите порт для выбранного фикса ${DIM}(Например: 443 или 443,9443)"
             echo -en "  ${NC}${BOLD}Ввод ${GREEN}${BOLD}(По умолчанию Enter - 443, 0 - выход)${NC}${BOLD}:${NC}"
             if { : </dev/tty; } 2>/dev/null; then
                 read -r ports_input </dev/tty

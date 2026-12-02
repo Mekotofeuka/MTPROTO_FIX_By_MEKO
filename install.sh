@@ -1196,7 +1196,7 @@ while [[ $# -gt 0 ]]; do
             echo -e "    -fix                   установить фикс"
             echo -e "    -fix-type {v2|v3|v4|nft}   тип фикса (по умолчанию v3)"
             echo -e "    -fix-profile {v1|v2|v3}  профиль zapret2 (только с -fix-type v4; по умолчанию v3)"
-            echo -e "    -fix-port <порт>       порт для фикса (v4: можно список 443,9443; иначе берётся из -port)"
+            echo -e "    -fix-port <порт>       порт для фикса (можно список 443,9443; иначе берётся из -port)"
             echo -e "    -port <порт>           порт для прокси (и для фикса, если не задан -fix-port)"
             echo -e "    -domain <домен>        SNI домен для прокси (по умолчанию ozon.ru)"
             echo -e "    -version <версия>      версия Telemt (по умолчанию последняя)"
@@ -1644,15 +1644,6 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
     # ── 4. Установка фикса ──────────────────────────────────
 
     if [[ -n "$FLAG_FIX" && -z "$FLAG_NO_FIX" ]]; then
-        if [[ "$FIX_PORT" == *,* ]]; then
-            case "$FIX_TYPE" in
-                v4|zapret2) ;;
-                *)
-                    log_error "Несколько портов поддерживает только фикс Zapret2 (v4)"
-                    exit 1
-                    ;;
-            esac
-        fi
         echo "" >&2
         log_info "Установка фикса типа $FIX_TYPE на порт $FIX_PORT..."
 
