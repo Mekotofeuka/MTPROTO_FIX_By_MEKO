@@ -1121,8 +1121,8 @@ while [[ $# -gt 0 ]]; do
             ;;
         -fix-profile)
             case "$2" in
-                v1|v2) FIX_PROFILE="$2" ;;
-                *) echo -e "${RED}[✗]${NC} Неверный профиль zapret2: $2 (доступны: v1, v2)"; exit 1 ;;
+                v1|v2|v3) FIX_PROFILE="$2" ;;
+                *) echo -e "${RED}[✗]${NC} Неверный профиль zapret2: $2 (доступны: v1, v2, v3)"; exit 1 ;;
             esac
             shift 2
             ;;
@@ -1195,7 +1195,7 @@ while [[ $# -gt 0 ]]; do
             echo -e "    -mtdd                  установить mtdd (FakeTLS, MTProto-прокси)"
             echo -e "    -fix                   установить фикс"
             echo -e "    -fix-type {v2|v3|v4|nft}   тип фикса (по умолчанию v3)"
-            echo -e "    -fix-profile {v1|v2}   профиль zapret2 (только с -fix-type v4; по умолчанию v1)"
+            echo -e "    -fix-profile {v1|v2|v3}  профиль zapret2 (только с -fix-type v4; по умолчанию v3)"
             echo -e "    -fix-port <порт>       порт для фикса (v4: можно список 443,9443; иначе берётся из -port)"
             echo -e "    -port <порт>           порт для прокси (и для фикса, если не задан -fix-port)"
             echo -e "    -domain <домен>        SNI домен для прокси (по умолчанию ozon.ru)"

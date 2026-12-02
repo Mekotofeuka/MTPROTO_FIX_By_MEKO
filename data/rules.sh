@@ -721,8 +721,8 @@ install_syn_fix() {
                 ;;
             -profile)
                 case "$2" in
-                    v1|v2) fix_profile="$2" ;;
-                    *) log_warning "Неизвестный профиль zapret2: $2, используется v1"; fix_profile="" ;;
+                    v1|v2|v3) fix_profile="$2" ;;
+                    *) log_warning "Неизвестный профиль zapret2: $2, используется v3"; fix_profile="" ;;
                 esac
                 shift 2
                 ;;
