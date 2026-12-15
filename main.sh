@@ -1,22 +1,22 @@
 #!/bin/bash
 set -eo pipefail
 
-# ── Цвета ─────────────────────────────────────────────────────
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[0;33m'
-BLUE='\033[0;34m'
-CYAN='\033[0;36m'
-GRAY='\033[0;90m'
-BOLD='\033[1m'
-DIM='\033[2m'
-NC='\033[0m'
-
-# ── Логирование ─────────────────────────────────────────────
-log_info() { echo -e "  ${BLUE}[i]${NC} $1"; }
-log_success() { echo -e "  ${GREEN}[✓]${NC} $1"; }
-log_error() { echo -e "  ${RED}[✗]${NC} $1" >&2; }
-log_warning() { echo -e "  ${YELLOW}[!]${NC} $1"; }
+INSTALL_DIR="/opt/mtpr-simple"
+if [ -f "${INSTALL_DIR}/data/common.sh" ]; then
+    # shellcheck source=/dev/null
+    . "${INSTALL_DIR}/data/common.sh"
+elif [ -f "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/data/common.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/data/common.sh"
+else
+    RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'; BLUE='\033[0;34m'
+    CYAN='\033[0;36m'; GRAY='\033[0;90m'; BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
+    log_info() { echo -e "  ${BLUE}[i]${NC} $1"; }
+    log_success() { echo -e "  ${GREEN}[✓]${NC} $1"; }
+    log_error() { echo -e "  ${RED}[✗]${NC} $1" >&2; }
+    log_warning() { echo -e "  ${YELLOW}[!]${NC} $1"; }
+    MEKO_VERSION="2.3"
+fi
 
 # wait_key <подсказка> — ждём нажатия клавиши; без доступа к /dev/tty дальше работать нечем
 wait_key() {
@@ -339,9 +339,13 @@ get_telemt_online_for_config() {
         return 1
     fi
 
+    local _api_listen=""
+    _api_listen=$(awk '/^\[server\.api\][[:space:]]*$/{f=1;next} f&&/^\[/{f=0} f&&/^[[:space:]]*listen[[:space:]]*=/{sub(/#.*/,"");sub(/^[^=]*=[[:space:]]*/,"");gsub(/["[:space:]]/,"");print;exit}' "$_cfg" 2>/dev/null || true)
+    [ -n "$_api_listen" ] || _api_listen="127.0.0.1:9091"
+
     local _json
     _json=$(curl -s --connect-timeout 1 --max-time 3 \
-        "http://127.0.0.1:9091/v1/stats/users/active-ips" 2>/dev/null) || {
+        "http://${_api_listen}/v1/stats/users/active-ips" 2>/dev/null) || {
         echo ""
         return 1
     }
@@ -390,80 +394,23 @@ is_synlimit_enabled_for_config() {
     return 1
 }
 
-# ── Проверяем, сохранён ли путь к конфигу ──────────────────
+# ── Тихий автодетект конфига Telemt (без блокирующего запроса на старте) ──
+CONFIG_TELEMT=""
 if [ -f "$CONFIG_PATH_FILE" ] && [ -s "$CONFIG_PATH_FILE" ]; then
-    CONFIG_TELEMT=$(cat "$CONFIG_PATH_FILE")
-    if [ "$CONFIG_TELEMT" = "skip" ]; then
-        CONFIG_TELEMT=""
-    fi
-elif [ "$MEKOPR_CLI" = true ]; then
-    # CLI: путь к конфигу не спрашиваем (значение подхватится при необходимости)
-    CONFIG_TELEMT=""
-else
-    TELEMT_VERSION=$(get_telemt_version)
-    
-    echo ""
-    echo -e "  ${NC}${BOLD}Укажите путь к конфигу Telemt${NC}"
-    echo -e "  ${NC}${BOLD}По умолчанию: ${GREEN}${BOLD}[/etc/telemt/telemt.toml]${NC}"
-    
-    if [ -n "$TELEMT_VERSION" ]; then
-        _detected_configs=$(detect_all_telemt_configs)
+    CONFIG_TELEMT=$(cat "$CONFIG_PATH_FILE" 2>/dev/null || true)
+    if [ "$CONFIG_TELEMT" = "skip" ]; then CONFIG_TELEMT=""; fi
+fi
+if [ -z "$CONFIG_TELEMT" ] || [ ! -f "$CONFIG_TELEMT" ]; then
+    if declare -f meko_detect_telemt_live >/dev/null 2>&1; then
+        meko_detect_telemt_live || true
+        if [ -n "${MEKO_TELEMT_CFG:-}" ] && [ -f "$MEKO_TELEMT_CFG" ]; then
+            CONFIG_TELEMT="$MEKO_TELEMT_CFG"
+        fi
+    else
+        _detected_configs=$(detect_all_telemt_configs 2>/dev/null || true)
         _detected_path=${_detected_configs%%:*}
-        
         if [ -n "$_detected_path" ] && [ -f "$_detected_path" ]; then
-            echo -e "  ${NC}${BOLD}Телемт найден по пути: ${GREEN}${BOLD}${_detected_path}${NC}"
-            echo -e "  ${NC}${BOLD}Если путь определён верно — нажмите ${GREEN}${BOLD}Enter${NC}"
-        else
-            echo -e "  ${NC}${BOLD}Телемт найден (версия ${TELEMT_VERSION}), но конфиг не обнаружен.${NC}"
-            echo -e "  ${NC}${BOLD}Если путь определён верно — нажмите ${GREEN}${BOLD}Enter${NC}"
-        fi
-    else
-        echo -e "  ${NC}${BOLD}Телемт не найден.${NC}"
-        echo -e "  ${NC}${BOLD}Если Telemt не установлен - нажмите ${GREEN}${BOLD}Enter${NC}"
-    fi
-    
-    echo ""
-    echo -en "  ${BOLD}Ввод:${NC} "
-    { read -r CONFIG_TELEMT_INPUT </dev/tty; } 2>/dev/null || { echo; log_error "Нет доступа к терминалу для ввода. Выход."; exit 1; }
-
-    if [[ "$CONFIG_TELEMT_INPUT" =~ ^[Nn]$ ]]; then
-        mkdir -p "$INSTALL_DIR"
-        echo "skip" > "$CONFIG_PATH_FILE"
-        CONFIG_TELEMT=""
-    else
-        if [ -z "$CONFIG_TELEMT_INPUT" ]; then
-            _detected_configs=$(detect_all_telemt_configs)
-            _detected_path=${_detected_configs%%:*}
-            
-            if [ -n "$_detected_path" ] && [ -f "$_detected_path" ]; then
-                CONFIG_TELEMT_INPUT="$_detected_path"
-            else
-                if [ -z "$TELEMT_VERSION" ]; then
-                    log_info "Telemt не найден, пропускаем настройку конфига"
-                    mkdir -p "$INSTALL_DIR"
-                    echo "skip" > "$CONFIG_PATH_FILE"
-                    CONFIG_TELEMT=""
-                else
-                    CONFIG_TELEMT_INPUT="/etc/telemt/telemt.toml"
-                fi
-            fi
-        fi
-
-        if [ -n "$CONFIG_TELEMT_INPUT" ]; then
-            if [ ! -f "$CONFIG_TELEMT_INPUT" ]; then
-                log_warning "Файл $CONFIG_TELEMT_INPUT не найден."
-                echo -en "  ${BOLD}Сохранить этот путь всё равно? [y/N]:${NC} "
-                confirm_path=""
-                { read -r confirm_path </dev/tty; } 2>/dev/null || { echo; log_error "Нет доступа к терминалу для ввода. Выход."; exit 1; }
-                if [[ ! "$confirm_path" =~ ^[yY]$ ]]; then
-                    log_error "Путь к конфигу не подтверждён, выход."
-                    exit 1
-                fi
-            fi
-
-            mkdir -p "$INSTALL_DIR"
-            echo "$CONFIG_TELEMT_INPUT" > "$CONFIG_PATH_FILE"
-            CONFIG_TELEMT="$CONFIG_TELEMT_INPUT"
+            CONFIG_TELEMT="$_detected_path"
         fi
     fi
 fi
@@ -691,30 +638,42 @@ remove_basic_optimization() {
 
 # optimization_menu — подменю: применить / откатить / статус
 optimization_menu() {
+    local _choice="" _hdr="" _st="" _last=""
     while true; do
-        clear 2>/dev/null || true
-        echo ""
-        echo -e "  ${BOLD}${CYAN}Базовая оптимизация сервера${NC}"
-        echo -e "  ${DIM}══════════════════════════════════════════${NC}"
         if is_optimization_applied; then
-            echo -e "  Статус: ${GREEN}применена${NC}"
+            _st="${GREEN}применена${NC}"
         else
-            echo -e "  Статус: ${YELLOW}не применена${NC}"
+            _st="${YELLOW}не применена${NC}"
         fi
-        echo ""
-        echo -e "  ${CYAN}[1]${NC}  Применить оптимизацию"
-        echo -e "  ${CYAN}[2]${NC}  Откатить оптимизацию"
-        echo -e "  ${CYAN}[3]${NC}  Подробный статус"
-        echo -e "  ${RED}[0]${NC}  ${BOLD}Назад"
-        echo ""
-        echo -en "  ${BOLD}Выбор:${NC} "
-        local _choice
-        { read -r _choice </dev/tty; } 2>/dev/null || { echo; return 0; }
+        if declare -f meko_menu >/dev/null 2>&1; then
+            _hdr=$(meko_header "Базовая оптимизация" "BBR, keepalive и очереди TCP")
+            _hdr+=$'\n'"  ${BOLD}Статус:${NC} ${_st}"
+            meko_menu _choice "$_hdr" "назад" "$_last" \
+                "1|Применить оптимизацию|Включить BBR, fq, TCP fastopen и лимиты|green" \
+                "2|Откатить оптимизацию|Удалить /etc/sysctl.d/99-custom.conf|yellow" \
+                "3|Подробный статус|Показать текущие sysctl-параметры|" \
+                "0|Назад|Вернуться в главное меню|dim" || return 0
+        else
+            clear 2>/dev/null || true
+            echo ""
+            echo -e "  ${BOLD}${CYAN}Базовая оптимизация сервера${NC}"
+            echo -e "  ${DIM}────────────────────────────────────${NC}"
+            echo -e "  Статус: ${_st}"
+            echo ""
+            echo -e "  ${CYAN}[1]${NC} Применить оптимизацию"
+            echo -e "  ${CYAN}[2]${NC} Откатить оптимизацию"
+            echo -e "  ${CYAN}[3]${NC} Подробный статус"
+            echo -e "  ${DIM}[0] Назад${NC}"
+            echo ""
+            echo -en "  ${BOLD}Выбор:${NC} "
+            { read -r _choice </dev/tty; } 2>/dev/null || { echo; return 0; }
+        fi
         case "$_choice" in
-            1) apply_basic_optimization; _opt_pause ;;
-            2) remove_basic_optimization || true; _opt_pause ;;
-            3) optimization_status; _opt_pause ;;
-            0 | "") return 0 ;;
+            1) _last=1; apply_basic_optimization; _opt_pause ;;
+            2) _last=2; remove_basic_optimization || true; _opt_pause ;;
+            3) _last=3; optimization_status; _opt_pause ;;
+            ""|__REFRESH__) continue ;;
+            0|__BACK__|q|Q) return 0 ;;
             *) echo -e "  ${RED}[✗]${NC} Неверный выбор"; _opt_pause ;;
         esac
     done
@@ -919,38 +878,51 @@ remove_mekopr() {
 
 # ── Подменю удаления: выбор области ──────────────────────────
 remove_mekopr_menu() {
+    local choice="" hdr="" last=""
     while true; do
-        clear 2>/dev/null || true
-        echo ""
-        echo -e "  ${CYAN}${BOLD}══════════ Удаление MEKO Manager ══════════${NC}"
-        echo ""
-        echo -e "  ${BOLD}Один компонент:${NC}"
-        echo -e "  ${CYAN}[1]${NC}  ${BOLD}Только MEKO Manager${NC} ${DIM}(фиксы и Telemt остаются)${NC}"
-        echo -e "  ${CYAN}[2]${NC}  ${BOLD}Только фиксы${NC} ${DIM}(SYN-фикс, nftables, GEOIP, Zapret2, шейпинг, блокировка IP)${NC}"
-        echo -e "  ${CYAN}[3]${NC}  ${BOLD}Только Telemt${NC} ${DIM}(служба/контейнер, конфиг, образы)${NC}"
-        echo -e "  ${CYAN}[4]${NC}  ${BOLD}Только mtdd${NC} ${DIM}(служба, бинарник, конфиг, пользователи)${NC}"
-        echo ""
-        echo -e "  ${BOLD}Комбинации:${NC}"
-        echo -e "  ${CYAN}[5]${NC}  ${BOLD}MEKO Manager + фиксы${NC}"
-        echo -e "  ${CYAN}[6]${NC}  ${BOLD}MEKO Manager + Telemt${NC}"
-        echo -e "  ${CYAN}[7]${NC}  ${BOLD}фиксы + Telemt${NC}"
-        echo -e "  ${RED}${BOLD}[8]${NC}  ${RED}${BOLD}Всё: MEKO Manager + фиксы + Telemt + mtdd${NC} ${DIM}(полная очистка)${NC}"
-        echo ""
-        echo -e "  ${CYAN}[0]${NC}  ${BOLD}Назад в главное меню${NC}"
-        echo ""
-        echo -en "  ${BOLD}Выбор:${NC} "
-        local choice
-        { read -r choice </dev/tty; } 2>/dev/null || { echo; return 1; }
+        if declare -f meko_menu >/dev/null 2>&1; then
+            hdr=$(meko_header "Удаление компонентов" "Выберите, что удалить")
+            meko_menu choice "$hdr" "назад" "$last" \
+                "---Один компонент" \
+                "1|Только MEKO Manager|Фиксы и прокси останутся работать|" \
+                "2|Только фиксы|Zapret2, SYN-фикс, nftables, GEOIP, шейпинг|" \
+                "3|Только Telemt|Служба/контейнер, конфиг и образы|" \
+                "4|Только mtdd|Служба, бинарник, конфиг и пользователи|" \
+                "---Комбинации" \
+                "5|MEKO Manager + фиксы|Удалить менеджер и все фиксы|" \
+                "6|MEKO Manager + Telemt|Удалить менеджер и Telemt|" \
+                "7|Фиксы + Telemt|Удалить фиксы и Telemt|" \
+                "8|Удалить всё полностью|Менеджер + фиксы + Telemt + mtdd|red" \
+                "0|Назад|Вернуться в главное меню|dim" || return 0
+        else
+            clear 2>/dev/null || true
+            echo ""
+            echo -e "  ${CYAN}${BOLD}Удаление компонентов${NC}"
+            echo -e "  ${DIM}────────────────────────────────────${NC}"
+            echo -e "  ${CYAN}[1]${NC} Только MEKO Manager"
+            echo -e "  ${CYAN}[2]${NC} Только фиксы"
+            echo -e "  ${CYAN}[3]${NC} Только Telemt"
+            echo -e "  ${CYAN}[4]${NC} Только mtdd"
+            echo -e "  ${CYAN}[5]${NC} MEKO Manager + фиксы"
+            echo -e "  ${CYAN}[6]${NC} MEKO Manager + Telemt"
+            echo -e "  ${CYAN}[7]${NC} Фиксы + Telemt"
+            echo -e "  ${RED}[8]${NC} ${RED}Удалить всё полностью${NC}"
+            echo -e "  ${DIM}[0] Назад${NC}"
+            echo ""
+            echo -en "  ${BOLD}Выбор:${NC} "
+            { read -r choice </dev/tty; } 2>/dev/null || { echo; return 1; }
+        fi
         case "$choice" in
-            1) remove_mekopr meko ;;
-            2) remove_mekopr fix-only; _opt_pause ;;
-            3) remove_mekopr telemt; _opt_pause ;;
-            4) remove_mekopr mtdd; _opt_pause ;;
-            5) remove_mekopr fix ;;
-            6) remove_mekopr meko-telemt ;;
-            7) remove_mekopr fix-telemt; _opt_pause ;;
-            8) remove_mekopr all ;;
-            0 | "") return 0 ;;
+            1) last=1; remove_mekopr meko ;;
+            2) last=2; remove_mekopr fix-only; _opt_pause ;;
+            3) last=3; remove_mekopr telemt; _opt_pause ;;
+            4) last=4; remove_mekopr mtdd; _opt_pause ;;
+            5) last=5; remove_mekopr fix ;;
+            6) last=6; remove_mekopr meko-telemt ;;
+            7) last=7; remove_mekopr fix-telemt; _opt_pause ;;
+            8) last=8; remove_mekopr all ;;
+            ""|__REFRESH__) continue ;;
+            0|__BACK__|q|Q) return 0 ;;
             *) log_error "Неверный выбор"; sleep 0.2 ;;
         esac
     done
@@ -1020,315 +992,191 @@ get_mtdd_online() {
     printf '%s\n' "${_val%%.*}"
 }
 
-show_header() {
-    clear_screen
-    ensure_rules_loaded 2>/dev/null
+show_header_body() {
+    local _cols="${1:-80}" _val_max
+    if [ "$_cols" -lt 24 ] 2>/dev/null; then _cols=80; fi
+    _val_max=$(( _cols - 12 ))
+    [ "$_val_max" -lt 18 ] && _val_max=18
+
+    ensure_rules_loaded 2>/dev/null || true
 
     echo ""
-    echo -e "  ${NC}${BOLD}MEKO ${CYAN}${BOLD}| ${NC}${BOLD}MTProto Manager ${CYAN}${BOLD} v2.2${NC}"
-    echo -e "  ${DIM}══════════════════════════════${NC}"
-    echo ""
+    echo -e "  ${CYAN}${BOLD}MEKO Manager v${MEKO_VERSION:-2.3}${NC}"
+    if declare -f meko_hr >/dev/null 2>&1; then
+        COLUMNS="$_cols" meko_hr
+    else
+        echo -e "  ${DIM}────────────────────────────────────${NC}"
+    fi
 
-    # ── Информация об ОС ──────────────────────────────────
-    local os_name=""
-    local os_version=""
-    
+    local os_name="" os_version=""
     if [ -f /etc/os-release ]; then
         . /etc/os-release
-        os_name="$NAME"
-        os_version="$VERSION_ID"
-    elif [ -f /etc/lsb-release ]; then
-        . /etc/lsb-release
-        os_name="$DISTRIB_DESCRIPTION"
-        os_version="$DISTRIB_RELEASE"
+        os_name="${NAME%% *}"; os_version="$VERSION_ID"
     elif [ -f /etc/debian_version ]; then
-        os_name="Debian"
-        os_version=$(cat /etc/debian_version)
-    elif [ -f /etc/almalinux-release ]; then
-        os_name="AlmaLinux"
-        os_version=$(awk '{print $3}' /etc/almalinux-release)
-    elif [ -f /etc/redhat-release ]; then
-        os_name="Red Hat"
-        os_version=$(grep -oE '[0-9]+\.[0-9]+' /etc/redhat-release | head -1)
-    else
-        os_name="Unknown OS"
-        os_version=""
+        os_name="Debian"; os_version=$(cat /etc/debian_version)
     fi
 
-    if [ -n "$os_name" ] && [ -n "$os_version" ]; then
-        echo -e "  ${BOLD}${os_name}:${NC} ${YELLOW}${BOLD}${os_version}${NC}"
-    elif [ -n "$os_name" ]; then
-        echo -e "  ${BOLD}${os_name}${NC}"
-    fi
-
-    # ── Версия OpenSSL (нужна для SelfSteal SNI) ──────────
-    local openssl_version=""
-    local openssl_display=""
-    local openssl_color=""
-    
-    if command -v openssl &>/dev/null; then
-        openssl_version=$(openssl version 2>/dev/null | awk '{print $2}' | cut -d'-' -f1 | cut -d'+' -f1)
-        
-        if [ -n "$openssl_version" ]; then
-            if [[ "$(printf '%s\n' "3.5" "$openssl_version" | sort -V | head -n1)" = "3.5" ]]; then
-                openssl_color="${GREEN}${BOLD}"
-                openssl_display="${openssl_version}"
-            else
-                openssl_color="${RED}${BOLD}"
-                openssl_display="${openssl_version} ${YELLOW}${BOLD}(не подходит для SelfSteal SNI)${NC}"
-            fi
-            echo -e "  ${BOLD}OpenSSL:${NC} ${openssl_color}${openssl_display}${NC}"
-        fi
-    fi
-
-    # ── IP сервера ────────────────────────────────────────
     local server_ip=""
     if command -v ip >/dev/null 2>&1; then
         server_ip=$(ip route get 1 2>/dev/null | grep -o 'src [0-9.]*' | awk '{print $2}' | head -1 || true)
     fi
-    if [ -z "$server_ip" ]; then
-        server_ip=$(curl -4 -fsS --max-time 3 https://api.ipify.org 2>/dev/null)
+    [ -n "$server_ip" ] || server_ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+    [ -n "$server_ip" ] || server_ip="н/д"
+
+    local _srv_extra=""
+    if [ -n "$os_name" ]; then
+        _srv_extra="${os_name}${os_version:+ $os_version}"
     fi
-    if [ -z "$server_ip" ]; then
-        server_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-    fi
-    if [ -z "$server_ip" ]; then
-        server_ip="не определено"
+    if [ -n "$_srv_extra" ] && [ $(( ${#server_ip} + ${#_srv_extra} + 3 )) -le "$_val_max" ]; then
+        echo -e "  ${BOLD}Сервер:${NC}  ${CYAN}${server_ip}${NC} ${DIM}(${_srv_extra})${NC}"
+    else
+        echo -e "  ${BOLD}Сервер:${NC}  ${CYAN}${server_ip}${NC}"
     fi
 
-    # ── Порты прокси ──────────────────────────────────────
-    local open_ports=""
-    if [ -f "$PORT_FILE" ] && [ -s "$PORT_FILE" ]; then
-        open_ports=$(cat "$PORT_FILE")
-    fi
-    if [ -z "$open_ports" ] || [ "$open_ports" = "skip" ]; then
-        if [ -n "$CONFIG_TELEMT" ] && [ -f "$CONFIG_TELEMT" ]; then
-            local telemt_port
-            telemt_port=$(get_port_from_config "$CONFIG_TELEMT") || telemt_port=""
-            if [ -n "$telemt_port" ]; then
-                open_ports="$telemt_port"
-            fi
+    if declare -f meko_detect_tls_stack >/dev/null 2>&1; then
+        meko_detect_tls_stack || true
+        if [ -n "${MEKO_PQ_SUMMARY:-}" ]; then
+            echo -e "  ${BOLD}OpenSSL:${NC} ${MEKO_PQ_SUMMARY}"
         fi
     fi
-    if [ -z "$open_ports" ]; then
-        open_ports="не определено"
-    fi
 
-    echo -e "  ${BOLD}IP:${NC} ${CYAN}${server_ip}${NC}"
-    echo -e "  ${BOLD}Порты для прокси:${NC} ${CYAN}${open_ports}${NC}"
-
-    # путь к конфигу: сохранённый → CONFIG_TELEMT → автоопределение (один вызов, не два)
-    local current_config_path=""
-    local _saved=""
-    if [ -f "$CONFIG_PATH_FILE" ] && [ -s "$CONFIG_PATH_FILE" ]; then
-        _saved=$(cat "$CONFIG_PATH_FILE")
-        [ "$_saved" = "skip" ] && _saved=""
-    fi
-    current_config_path="${_saved:-$CONFIG_TELEMT}"
-    [ "$current_config_path" = "skip" ] && current_config_path=""
-
-    if [ -z "$current_config_path" ] || [ ! -f "$current_config_path" ]; then
-        local _detected=""
-        _detected=$(detect_all_telemt_configs)
-        current_config_path="${_detected%%:*}"
-    fi
-
-    if [ -n "$current_config_path" ] && [ -f "$current_config_path" ]; then
-        CONFIG_TELEMT="$current_config_path"
-        echo "$current_config_path" > "$CONFIG_PATH_FILE"
-    else
-        CONFIG_TELEMT=""
-    fi
-
-    # ── Статус SYN FIX (iptables + nftables) ──────────────
-    local iptables_status="недоступно"
-    local nft_status="недоступно"
+    local iptables_status="inactive" nft_status="inactive" z2_line="" fix_shown=false
     if ensure_rules_loaded 2>/dev/null; then
-        iptables_status=$(get_synfix_status)
-        nft_status=$(get_nft_fix_status)
+        iptables_status=$(get_synfix_status 2>/dev/null || echo "inactive")
+        nft_status=$(get_nft_fix_status 2>/dev/null || echo "inactive")
+    fi
+    if declare -f zapret2_status >/dev/null 2>&1; then
+        z2_line=$(zapret2_status 2>/dev/null || true)
+    fi
+
+    if [ -n "$z2_line" ] && [[ "$z2_line" != *"не установлен"* ]]; then
+        local _z2_ports="" _z2_prof="${ZAPRET2_PROFILE:-v6}"
+        if declare -f zapret2_filter_ports >/dev/null 2>&1; then
+            _z2_ports=$(zapret2_filter_ports 2>/dev/null || true)
+        fi
+        if [[ "$z2_line" == *"активен"* ]] && [[ "$z2_line" != *"не активен"* ]]; then
+            local _z2_short="${_z2_prof}${_z2_ports:+ :${_z2_ports}}"
+            if declare -f _meko_clip >/dev/null 2>&1; then
+                _z2_short=$(_meko_clip "$_z2_short" $(( _val_max - 10 )))
+            fi
+            echo -e "  ${BOLD}Фикс:${NC}    ${GREEN}активен${NC} ${DIM}(${_z2_short})${NC}"
+        else
+            echo -e "  ${BOLD}Фикс:${NC}    ${YELLOW}остановлен${NC} ${DIM}(${_z2_prof})${NC}"
+        fi
+        fix_shown=true
+    fi
+    if [ "$iptables_status" != "inactive" ]; then
+        echo -e "  ${BOLD}SYN ipt:${NC} ${GREEN}${iptables_status}${NC}"
+        fix_shown=true
+    fi
+    if [ "$nft_status" != "inactive" ]; then
+        echo -e "  ${BOLD}SYN nft:${NC} ${GREEN}${nft_status}${NC}"
+        fix_shown=true
+    fi
+    if [ "$fix_shown" = false ]; then
+        echo -e "  ${BOLD}Фикс:${NC}    ${GRAY}не установлен${NC}"
+    fi
+
+    local any_proxy=false
+    if declare -f meko_detect_telemt_live >/dev/null 2>&1; then
+        meko_detect_telemt_live || true
     else
-        log_warning "СТАТУС SYN FIX: rules.sh не загружен" >&2
+        MEKO_TELEMT_FOUND=false
     fi
 
-    echo ""
-    if [ "$iptables_status" = "active" ]; then
-        echo -e "  ${BOLD}SYN FIX iptables:${NC} ${GREEN}Установлен${NC}"
-    elif [ "$iptables_status" = "has_chain_only" ]; then
-        echo -e "  ${BOLD}SYN FIX iptables:${NC} ${YELLOW}Цепочка есть, сервис не запущен${NC}"
-    elif [ "$iptables_status" = "inactive" ]; then
-        echo -e "  ${BOLD}SYN FIX iptables:${NC} ${GRAY}${BOLD}Не установлен${NC}"
-    else
-        echo -e "  ${BOLD}SYN FIX iptables:${NC} ${RED}${BOLD}Недоступно${NC}"
+    if [ "${MEKO_TELEMT_FOUND:-false}" = true ]; then
+        any_proxy=true
+        if [ -n "${MEKO_TELEMT_CFG:-}" ]; then CONFIG_TELEMT="$MEKO_TELEMT_CFG"; fi
+        local mode_lbl="MTProto"
+        case "${MEKO_TELEMT_MODE:-mtproto}" in
+            web)  mode_lbl="только WEB" ;;
+            both) mode_lbl="MTProto + WEB" ;;
+        esac
+        local st_lbl="${YELLOW}остановлен${NC}"
+        if [ "${MEKO_TELEMT_RUNNING:-false}" = true ]; then st_lbl="${GREEN}работает${NC}"; fi
+
+        echo -e "  ${BOLD}Telemt:${NC}  v${MEKO_TELEMT_VER:-?} · ${st_lbl}"
+        if [ "${MEKO_TELEMT_MODE:-}" = "web" ]; then
+            echo -e "  ${BOLD}Режим:${NC}   ${mode_lbl} ${DIM}(:443)${NC}"
+            if [ -n "${MEKO_TELEMT_WEB_HOST:-}" ]; then
+                local _wh="$MEKO_TELEMT_WEB_HOST"
+                declare -f _meko_clip >/dev/null 2>&1 && _wh=$(_meko_clip "$_wh" "$_val_max")
+                echo -e "  ${BOLD}WEB:${NC}     ${CYAN}${_wh}${NC}"
+            fi
+        else
+            echo -e "  ${BOLD}Режим:${NC}   ${mode_lbl} ${CYAN}:${MEKO_TELEMT_PORT:-?}${NC}"
+            if [ -n "${MEKO_TELEMT_SNI:-}" ]; then
+                local _sni="$MEKO_TELEMT_SNI"
+                declare -f _meko_clip >/dev/null 2>&1 && _sni=$(_meko_clip "$_sni" "$_val_max")
+                echo -e "  ${BOLD}SNI:${NC}     ${DIM}${_sni}${NC}"
+            fi
+            if [ "${MEKO_TELEMT_MODE:-}" = "both" ] && [ -n "${MEKO_TELEMT_WEB_HOST:-}" ]; then
+                local _wh="$MEKO_TELEMT_WEB_HOST"
+                declare -f _meko_clip >/dev/null 2>&1 && _wh=$(_meko_clip "$_wh" "$_val_max")
+                echo -e "  ${BOLD}WEB:${NC}     ${CYAN}${_wh}${NC}"
+            fi
+        fi
+
+        if [ -n "${MEKO_TELEMT_CFG:-}" ] && [ -f "$MEKO_TELEMT_CFG" ]; then
+            if [ "${MEKO_TELEMT_API_ENABLED:-false}" = true ]; then
+                local _online
+                _online=$(get_telemt_online_for_config "$MEKO_TELEMT_CFG" 2>/dev/null || true)
+                if [[ "$_online" =~ ^[0-9]+$ ]]; then
+                    echo -e "  ${BOLD}Онлайн:${NC}  ${CYAN}${_online}${NC} чел."
+                else
+                    echo -e "  ${BOLD}Онлайн:${NC}  ${DIM}н/д (API молчит)${NC}"
+                fi
+            else
+                echo -e "  ${BOLD}Онлайн:${NC}  ${DIM}н/д (API выкл.)${NC}"
+            fi
+
+            local _bad=()
+            if is_mss_enabled_for_config "$MEKO_TELEMT_CFG" 2>/dev/null; then _bad+=("MSS"); fi
+            if is_mss_bulk_enabled_for_config "$MEKO_TELEMT_CFG" 2>/dev/null; then _bad+=("MSS_BULK"); fi
+            if is_synlimit_enabled_for_config "$MEKO_TELEMT_CFG" 2>/dev/null; then _bad+=("Synlimit"); fi
+            if [ ${#_bad[@]} -gt 0 ]; then
+                echo -e "  ${YELLOW}⚠ Откл. в Telemt:${NC} ${RED}${_bad[*]}${NC}"
+            fi
+        fi
     fi
 
-    if [ "$nft_status" = "active" ]; then
-        echo -e "  ${BOLD}SYN FIX nftables:${NC} ${GREEN}Установлен${NC}"
-    elif [ "$nft_status" = "has_table_only" ]; then
-        echo -e "  ${BOLD}SYN FIX nftables:${NC} ${YELLOW}Таблица есть, сервис не запущен${NC}"
-    elif [ "$nft_status" = "inactive" ]; then
-        echo -e "  ${BOLD}SYN FIX nftables:${NC} ${GRAY}${BOLD}Не установлен${NC}"
-    else
-        echo -e "  ${BOLD}SYN FIX nftables:${NC} ${RED}${BOLD}Недоступно${NC}"
-    fi
-
-    # ── Статус Zapret2 ────────────────────────────────────
-    if declare -f zapret2_status &>/dev/null; then
-        echo -e "  ${BOLD}Zapret2 fix:${NC} $(zapret2_status)"
-    else
-        echo -e "  ${BOLD}Zapret2 fix:${NC} ${DIM}недоступно${NC}"
-    fi
-
-    local telemt_installed=false
-    local mtprotozig_installed=false
-    local mtg_installed=false
-    local mtdd_installed=false
-
-    if is_telemt_installed; then
-        telemt_installed=true
-    fi
-    if is_mtprotozig_installed; then
-        mtprotozig_installed=true
-    fi
-    if is_mtg_installed; then
-        mtg_installed=true
-    fi
     if is_mtdd_installed; then
-        mtdd_installed=true
+        any_proxy=true
+        local mtdd_ver mtdd_port mtdd_on
+        mtdd_ver=$(get_mtdd_version 2>/dev/null || true)
+        mtdd_port=$(get_mtdd_port 2>/dev/null || true)
+        mtdd_on=$(get_mtdd_online 2>/dev/null || true)
+        echo -e "  ${BOLD}mtdd:${NC}    v${mtdd_ver:-?} · :${CYAN}${mtdd_port:-?}${NC} · ${CYAN}${mtdd_on:-н/д}${NC}"
     fi
 
-    # ── Найденные конфиги Telemt ───────────────────────────
-    local all_configs
-    all_configs=$(detect_all_telemt_configs) || all_configs=""
-    local configs_array=()
-    if [ -n "$all_configs" ]; then
-        IFS=':' read -ra configs_array <<< "$all_configs"
+    if is_mtprotozig_installed; then
+        any_proxy=true
+        local zig_on
+        zig_on=$(get_mtprotozig_online 2>/dev/null || echo "0")
+        echo -e "  ${BOLD}Zig:${NC}     активен · ${CYAN}${zig_on:-0}${NC} чел."
     fi
 
-    local first_config=true
-    
-    if [ ${#configs_array[@]} -gt 0 ]; then
-        for cfg in "${configs_array[@]}"; do
-            if [ -z "$cfg" ] || [ ! -f "$cfg" ]; then
-                continue
-            fi
-            
-            local _port
-            _port=$(get_port_from_config "$cfg") || _port=""
-            local _version
-            _version=$(get_telemt_version) || _version=""
-            local _online
-            _online=$(get_telemt_online_for_config "$cfg") || _online=""
-            local _mss_enabled
-            _mss_enabled=$(is_mss_enabled_for_config "$cfg" && echo "включен" || echo "отключен") || _mss_enabled=""
-            local _mss_bulk_enabled
-            _mss_bulk_enabled=$(is_mss_bulk_enabled_for_config "$cfg" && echo "включен" || echo "отключен") || _mss_bulk_enabled=""
-            local _synlimit_enabled
-            _synlimit_enabled=$(is_synlimit_enabled_for_config "$cfg" && echo "включен" || echo "отключен") || _synlimit_enabled=""
-            
-            local version_color=""
-            if [ "$_version" = "3.4.18" ]; then
-                version_color="${GREEN}"
-            elif [[ "$(printf '%s\n' "3.4.18" "$_version" | sort -V | head -n1)" != "3.4.18" ]]; then
-                version_color="${GREEN}"
-            else
-                version_color="${GREEN}"
-            fi
-            
-            if [ "$first_config" = true ]; then
-                first_config=false
-            fi
-            
-            local port_display=""
-            if [ -n "$_port" ] && [[ "$_port" =~ ^[0-9]+$ ]]; then
-                port_display=" Port: ${_port}"
-            else
-                port_display=" (порт не определён)"
-            fi
-            
-            local mss_color="${GREEN}"
-            local mss_bulk_color="${GREEN}"
-            local synlimit_color="${GREEN}"
-            
-            [ "$_mss_enabled" = "включен" ] && mss_color="${RED}"
-            [ "$_mss_bulk_enabled" = "включен" ] && mss_bulk_color="${RED}"
-            [ "$_synlimit_enabled" = "включен" ] && synlimit_color="${RED}"
-            
-            echo ""
-            echo -e "  ${BOLD}Telemt V:${NC} ${version_color}${_version}${NC}${port_display}"
-            if [[ "$_online" =~ ^[0-9]+$ ]]; then
-                echo -e "  ${BOLD}Telemt онлайн:${NC} ${CYAN}${_online}${NC}${BOLD} человек"
-            else
-                echo -e "  ${BOLD}Telemt онлайн:${NC} ${CYAN}н/д${NC}${BOLD} (API Telemt не ответил)"
-            fi
-            echo -e "  ${BOLD}Встроенный MSS:${NC} ${mss_color}${_mss_enabled}${NC}  |  ${BOLD}MSS_BULK:${NC} ${mss_bulk_color}${_mss_bulk_enabled}${NC}  |  ${BOLD}Synlimit:${NC} ${synlimit_color}${_synlimit_enabled}${NC}"
-        done
-    elif [ "$telemt_installed" = true ] && [ ${#configs_array[@]} -eq 0 ]; then
-        local _version
-        _version=$(get_telemt_version) || _version=""
-        local version_color=""
-        if [ "$_version" = "3.4.18" ]; then
-            version_color="${GREEN}"
-        elif [[ "$(printf '%s\n' "3.4.18" "$_version" | sort -V | head -n1)" != "3.4.18" ]]; then
-            version_color="${RED}"
-        else
-            version_color="${YELLOW}"
-        fi
-        echo ""
-        echo -e "  ${BOLD}Telemt V:${NC} ${version_color}${_version}${NC} ${YELLOW}(конфиг не найден)${NC}"
+    if is_mtg_installed; then
+        any_proxy=true
+        local mtg_ver mtg_cfg mtg_port=""
+        mtg_ver=$(get_mtg_version 2>/dev/null || true)
+        mtg_cfg=$(get_mtg_config_path 2>/dev/null || true)
+        if [ -f "$mtg_cfg" ]; then mtg_port=$(get_mtg_port "$mtg_cfg" 2>/dev/null || true); fi
+        echo -e "  ${BOLD}MTG:${NC}     v${mtg_ver:-?} · :${CYAN}${mtg_port:-?}${NC}"
     fi
 
-    # ── Mtproto.zig ───────────────────────────────────────
-    if [ "$mtprotozig_installed" = true ]; then
-        local online_count
-        online_count=$(get_mtprotozig_online) || online_count=""
-        if [ -n "$online_count" ] && [ "$online_count" -ge 0 ] 2>/dev/null; then
-            echo ""
-            echo -e "  ${BOLD}Mtproto.zig онлайн:${NC} ${CYAN}$online_count${NC} человек"
-        else
-            echo ""
-            echo -e "  ${BOLD}Mtproto.zig онлайн:${NC} ${CYAN}0${NC} человек"
-        fi
+    if [ "$any_proxy" = false ]; then
+        echo -e "  ${BOLD}Прокси:${NC}  ${GRAY}не установлены${NC}"
     fi
+}
 
-    # ── MTG ───────────────────────────────────────────────
-    if [ "$mtg_installed" = true ]; then
-        local mtg_version
-        mtg_version=$(get_mtg_version) || mtg_version=""
-        local mtg_config_path
-        mtg_config_path=$(get_mtg_config_path) || mtg_config_path=""
-        local mtg_port=""
-        if [ -f "$mtg_config_path" ]; then
-            mtg_port=$(get_mtg_port "$mtg_config_path")
-        fi
-        local version_color="${GREEN}"
-        echo ""
-        if [ -n "$mtg_version" ]; then
-            echo -e "  ${BOLD}MTG V:${NC} ${version_color}${mtg_version}${NC}${BOLD}  Port: ${CYAN}${mtg_port:-не определён}${NC}"
-        else
-            echo -e "  ${BOLD}MTG:${NC} ${GREEN}установлен${NC}${BOLD}  Port: ${CYAN}${mtg_port:-не определён}${NC}"
-        fi
+show_header() {
+    clear_screen
+    local _cols=80
+    if declare -f meko_term_cols >/dev/null 2>&1; then
+        _cols=$(meko_term_cols)
     fi
-
-    # ── mtdd ──────────────────────────────────────────────
-    if [ "$mtdd_installed" = true ]; then
-        local mtdd_version mtdd_port mtdd_online
-        mtdd_version=$(get_mtdd_version) || mtdd_version=""
-        mtdd_port=$(get_mtdd_port) || mtdd_port=""
-        mtdd_online=$(get_mtdd_online) || mtdd_online=""
-        echo ""
-        echo -e "  ${BOLD}mtdd V:${NC} ${GREEN}${mtdd_version:-?}${NC}${mtdd_port:+${BOLD}  Port: ${CYAN}${mtdd_port}${NC}}"
-        if [[ "$mtdd_online" =~ ^[0-9]+$ ]]; then
-            echo -e "  ${BOLD}mtdd онлайн:${NC} ${CYAN}${mtdd_online}${NC}${BOLD} IP"
-        else
-            echo -e "  ${BOLD}mtdd онлайн:${NC} ${CYAN}н/д${NC}${BOLD} (метрики mtdd не ответили)"
-        fi
-    fi
-
-    # ── Есть ли хотя бы один прокси ───────────────────────
-    if [ "$telemt_installed" = false ] && [ "$mtprotozig_installed" = false ] &&
-       [ "$mtg_installed" = false ] && [ "$mtdd_installed" = false ]; then
-        echo -e "  ${NC}${BOLD}Прокси: ${GRAY} не установлены${NC}"
-    fi
+    show_header_body "$_cols"
 }
 
 is_optimization_applied() {
@@ -1384,19 +1232,136 @@ check_censor() {
     wait_key "Нажмите любую клавишу для возврата в меню..."
 }
 
+# ── Плоское меню фикса MEKO v6 (1 клик + расширенные + устаревшие отдельно) ──
+fix_hub_menu() {
+    if ! ensure_rules_loaded; then
+        log_error "Не удалось загрузить data/rules.sh"
+        wait_key "Нажмите любую клавишу для возврата..."
+        return 1
+    fi
+    if [ -r "${INSTALL_DIR}/data/zapret2_fix.sh" ] && ! declare -f show_zapret2_menu >/dev/null 2>&1; then
+        # shellcheck source=/dev/null
+        . "${INSTALL_DIR}/data/zapret2_fix.sh"
+    fi
+
+    local fc="" last="" hdr="" ipt_st nft_st z2_st
+    while true; do
+        if declare -f load_settings >/dev/null 2>&1; then load_settings 2>/dev/null || true; fi
+        ipt_st=$(get_synfix_status 2>/dev/null || echo "inactive")
+        nft_st=$(get_nft_fix_status 2>/dev/null || echo "inactive")
+        z2_st=""
+        if declare -f zapret2_status >/dev/null 2>&1; then
+            z2_st=$(zapret2_status 2>/dev/null || true)
+        fi
+
+        if declare -f meko_menu >/dev/null 2>&1; then
+            hdr=$(meko_header "Фикс ТСПУ — MEKO v6" "Защита от 2-мин блокировки")
+            if [ -n "$z2_st" ]; then
+                if [[ "$z2_st" == *"активен"* ]] && [[ "$z2_st" != *"не активен"* ]]; then
+                    hdr+=$'\n'"  ${BOLD}Статус:${NC} ${GREEN}активен${NC} ${DIM}(${ZAPRET2_PROFILE:-v6})${NC}"
+                elif [[ "$z2_st" == *"не активен"* ]]; then
+                    hdr+=$'\n'"  ${BOLD}Статус:${NC} ${YELLOW}остановлен${NC} ${DIM}(${ZAPRET2_PROFILE:-v6})${NC}"
+                else
+                    hdr+=$'\n'"  ${BOLD}Статус:${NC} ${DIM}не установлен${NC}"
+                fi
+            fi
+            [ "$ipt_st" != "inactive" ] && hdr+=$'\n'"  ${BOLD}SYN ipt:${NC} ${YELLOW}${ipt_st}${NC}"
+            [ "$nft_st" != "inactive" ] && hdr+=$'\n'"  ${BOLD}SYN nft:${NC} ${YELLOW}${nft_st}${NC}"
+
+            local -a _items=(
+                "1|Поставить MEKO v6 ★|1 клик: SYN+ACK 1 байт seq=S0, 0% CPU на данных|green"
+                "2|Выбрать профиль Zapret2|v6 MEKO / v3.1 / v3 / v2 / v1|"
+                "3|Настройки и диагностика|Порты, параметры, IP-исключения, логи|"
+            )
+            if [ "${ZAPRET2_APPLIED:-false}" = "true" ] || [ "$ipt_st" != "inactive" ] || [ "$nft_st" != "inactive" ]; then
+                _items+=("4|Удалить активный фикс|Остановить службу и очистить правила|red")
+            fi
+            _items+=(
+                "5|Устаревшие фиксы|SYN FIX V3/V2 iptables/nftables, бэкап правил|dim"
+                "0|Назад|Вернуться в главное меню|dim"
+            )
+            meko_menu fc "$hdr" "назад" "$last" "${_items[@]}" || return 0
+        else
+            clear_screen
+            echo ""
+            echo -e "  ${CYAN}${BOLD}Фикс ТСПУ — MEKO v6${NC}"
+            echo -e "  ${DIM}────────────────────────────────────${NC}"
+            [ -n "$z2_st" ] && echo -e "  Статус: ${z2_st}"
+            echo -e "  ${GREEN}[1]${NC} Поставить MEKO v6 ★"
+            echo -e "  ${CYAN}[2]${NC} Выбрать профиль Zapret2"
+            echo -e "  ${CYAN}[3]${NC} Настройки и диагностика"
+            if [ "${ZAPRET2_APPLIED:-false}" = "true" ] || [ "$ipt_st" != "inactive" ] || [ "$nft_st" != "inactive" ]; then
+                echo -e "  ${RED}[4]${NC} Удалить активный фикс"
+            fi
+            echo -e "  ${DIM}[5] Устаревшие фиксы${NC}"
+            echo -e "  ${DIM}[0] Назад${NC}"
+            echo ""
+            echo -en "  ${BOLD}Выбор (0 — назад):${NC} "
+            { read -r fc </dev/tty; } 2>/dev/null || return 0
+        fi
+
+        case "$fc" in
+            1)
+                last=1
+                local det_port="443" p_in=""
+                if declare -f meko_detect_primary_port >/dev/null 2>&1; then
+                    det_port=$(meko_detect_primary_port 2>/dev/null || echo "443")
+                fi
+                echo ""
+                echo -en "  ${BOLD}Порт(ы) прокси [${det_port}]:${NC} "
+                { read -r p_in </dev/tty; } 2>/dev/null || continue
+                p_in=$(trim "$p_in")
+                if [ -z "$p_in" ]; then p_in="$det_port"; fi
+                if declare -f zapret2_install_auto >/dev/null 2>&1; then
+                    zapret2_install_auto "$p_in" "v6" || true
+                else
+                    install_syn_fix -auto_install -type v4 -profile v6 -port "$p_in" || true
+                fi
+                wait_key "Нажмите любую клавишу..."
+                ;;
+            2)
+                last=2
+                if declare -f show_zapret2_profile_menu >/dev/null 2>&1; then show_zapret2_profile_menu || true; fi
+                ;;
+            3)
+                last=3
+                if declare -f show_zapret2_menu >/dev/null 2>&1; then show_zapret2_menu || true; fi
+                ;;
+            4)
+                last=4
+                if [ "${ZAPRET2_APPLIED:-false}" = "true" ] && declare -f zapret2_full_cleanup >/dev/null 2>&1; then
+                    zapret2_full_cleanup || true
+                fi
+                if [ "$ipt_st" != "inactive" ] || [ "$nft_st" != "inactive" ]; then
+                    remove_syn_fix || true
+                fi
+                wait_key "Нажмите любую клавишу..."
+                ;;
+            5)
+                last=5
+                install_syn_fix || true
+                ;;
+            ""|__REFRESH__) continue ;;
+            0|__BACK__|q|Q) return 0 ;;
+            *) log_warning "Неверный выбор"; sleep 0.2 ;;
+        esac
+    done
+}
+
+# ── Подсказка при выходе из главного меню ────────────────────
+_print_exit_hint() {
+    echo ""
+    echo -e "  ${DIM}Чтобы снова открыть меню, введите: ${CYAN}${BOLD}meko${NC} ${DIM}(или ${CYAN}mekopr${NC}${DIM})${NC}"
+    echo ""
+}
+
 # ── Главное меню ─────────────────────────────────────────────
 main_menu() {
-    if [[ "$1" == "-auto_install" ]]; then
-        local forced_port="$2"
-        echo -e "  ${BLUE}[i]${NC} Запуск в режиме авто-установки SYN FIX..."
+    if [[ "${1:-}" == "-auto_install" ]]; then
+        local forced_port="${2:-443}"
+        log_info "Запуск автоустановки MEKO v6 (порт ${forced_port})..."
         if ensure_rules_loaded; then
-            # Порт передаём явно через -port: позиционный аргумент
-            # install_syn_fix игнорирует и ставит фикс на 443.
-            if [ -n "$forced_port" ]; then
-                install_syn_fix -auto_install -port "$forced_port"
-            else
-                install_syn_fix -auto_install
-            fi
+            install_syn_fix -auto_install -type v4 -profile v6 -port "$forced_port"
         else
             log_error "Невозможно выполнить автоустановку: rules.sh не загружен"
             wait_key "Нажмите любую клавишу..."
@@ -1404,145 +1369,99 @@ main_menu() {
         return 0
     fi
 
+    local choice="" last_choice="" opt_state="" hdr="" cols=80 rc=0
     while true; do
-        show_header
-        echo ""
+        opt_state="не применена"
+        if is_optimization_applied; then opt_state="применена"; fi
 
-        local rules_available=0
-        ensure_rules_loaded 2>/dev/null && rules_available=1
-
-        if [ "$rules_available" -eq 1 ]; then
-            local iptables_status
-            iptables_status=$(get_synfix_status) || iptables_status=""
-            local nft_status
-            nft_status=$(get_nft_fix_status) || nft_status=""
-            if [ "$iptables_status" = "inactive" ] && [ "$nft_status" = "inactive" ]; then
-                local item1="${NC}${BOLD}Меню установки ${CYAN}${BOLD}MTProto FIX${NC}"
-            else
-                local item1="${RED}${BOLD}Удалить Mtproto FIX${NC}"
+        if declare -f meko_menu >/dev/null 2>&1; then
+            cols=$(meko_term_cols)
+            hdr=$(show_header_body "$cols")
+            rc=0
+            meko_menu choice "$hdr" "выход" "$last_choice" \
+                "---Прокси и фикс" \
+                "1|Фикс ТСПУ (MEKO v6)|Установка в 1 клик, профили Zapret2, настройки|green" \
+                "2|Прокси и конфиги|Telemt (MTProto/WEB), mtdd, Zig, MTG, панель|" \
+                "3|Базовая оптимизация|${opt_state}: BBR, keepalive, очереди TCP|" \
+                "---Диагностика и сеть" \
+                "4|Проверить домен (SNI/PQ)|Проверка поддержки X25519MLKEM768 для FakeTLS|" \
+                "5|Проверить доступ к сайтам|Проверка ограничений и блокировок с сервера|" \
+                "6|Дополнительно|GEOIP, шейпинг, Caddy PQ, VPN, WARP, бэкап, защита|" \
+                "---Управление" \
+                "7|Управление нодами|Node Manager для нескольких серверов|" \
+                "8|Обновить MEKO Manager|Скачать свежую версию с GitHub|" \
+                "9|Удалить компоненты|Менеджер, фиксы, Telemt или mtdd|red" \
+                "0|Выход|Закрыть меню (вернуть: meko или mekopr)|dim" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+                if [ "$rc" -eq 130 ]; then
+                    _print_exit_hint
+                    exit 0
+                fi
+                echo ""
+                log_error "Нет доступа к терминалу для ввода. Выход."
+                exit 1
             fi
         else
-            local item1="${YELLOW}${BOLD}Установить/Удалить SYN FIX (недоступно)${NC}"
+            show_header
+            echo ""
+            echo -e "  ${DIM}── Прокси и фикс${NC}"
+            echo -e "  ${GREEN}[1]${NC} ${BOLD}Фикс ТСПУ (MEKO v6)${NC}"
+            echo -e "  ${CYAN}[2]${NC} ${BOLD}Прокси и конфиги${NC}"
+            echo -e "  ${CYAN}[3]${NC} ${BOLD}Базовая оптимизация${NC} ${DIM}(${opt_state})${NC}"
+            echo -e "  ${DIM}── Диагностика и сеть${NC}"
+            echo -e "  ${CYAN}[4]${NC} ${BOLD}Проверить домен (SNI/PQ)${NC}"
+            echo -e "  ${CYAN}[5]${NC} ${BOLD}Проверить доступ к сайтам${NC}"
+            echo -e "  ${CYAN}[6]${NC} ${BOLD}Дополнительно${NC}"
+            echo -e "  ${DIM}── Управление${NC}"
+            echo -e "  ${CYAN}[7]${NC} ${BOLD}Управление нодами${NC}"
+            echo -e "  ${CYAN}[8]${NC} ${BOLD}Обновить MEKO Manager${NC}"
+            echo -e "  ${RED}[9]${NC} ${RED}${BOLD}Удалить компоненты${NC}"
+            echo -e "  ${DIM}[0] Выход${NC}"
+            echo ""
+            echo -en "  ${BOLD}Выбор (0 — выход):${NC} "
+            { read -r choice </dev/tty; } 2>/dev/null || { echo; log_error "Нет доступа к терминалу для ввода. Выход."; exit 1; }
         fi
-
-        local opt_state="не применена"
-        if is_optimization_applied; then
-            opt_state="применена"
-        fi
-        local item2_text="${NC}${BOLD}Базовая оптимизация${NC} ${DIM}(статус: ${opt_state})${NC}"
-
-        echo -e "  ${DIM}══════════════════════════════"
-        echo -e "  ${CYAN}${BOLD}[1]${NC}  $item1"
-        echo -e "  ${CYAN}[2]${NC}  $item2_text"
-        echo -e ""
-        echo -e "  ${CYAN}[3]${NC}  ${BOLD}Меню прокси и настройки конфигов${NC}"
-        echo -e "  ${CYAN}[4]${NC}  ${BOLD}Меню управления нодами${NC}"
-        echo -e "  ${CYAN}[5]${NC}  ${CYAN}${BOLD}Обновить${NC}${BOLD} скрипт${NC}"
-        echo -e ""
-        echo -e "  ${CYAN}[6]${NC}  ${BOLD}Проверить доступ к популярным сайтам с сервера${NC}"
-        echo -e "  ${CYAN}[7]${NC}  ${BOLD}Проверить домен для прокси${YELLOW}${BOLD} (Требуется: OpenSSL 3.5+)  ${NC}"
-        echo -e "  ${CYAN}[8]${NC}  ${BOLD}Дополнительно${NC} ${DIM}(GEOIP, шейпинг, Caddy, сервисы, бэкап)${NC}"
-        echo -e "  ${RED}${BOLD}[9]${NC}  ${RED}${BOLD}Удалить${NC}${BOLD} MEKO Manager${NC} ${DIM}(все варианты: менеджер / фиксы / Telemt / mtdd)${NC}"
-        echo -e "  ${RED}${BOLD}[0]${NC}${BOLD}  Выход"
-        echo ""
-        echo -en "  ${BOLD}Выбор:${NC} "
-        local choice
-        { read -r choice </dev/tty; } 2>/dev/null || { echo; log_error "Нет доступа к терминалу для ввода. Выход."; exit 1; }
 
         case "$choice" in
-        1)
-            echo ""
-            if ! ensure_rules_loaded; then
-                log_error "Невозможно выполнить действие: rules.sh не загружен"
-                wait_key "Нажмите любую клавишу для возврата в меню..."
-                continue
-            fi
-
-            local iptables_status
-            iptables_status=$(get_synfix_status) || iptables_status=""
-            local nft_status
-            nft_status=$(get_nft_fix_status) || nft_status=""
-            
-            if [ "$iptables_status" != "inactive" ]; then
-                log_info "Обнаружен iptables SYN FIX ($SYNFIX_CHAIN). Удалить?"
-                echo -en "  ${BOLD}Удалить? [Y/n]:${NC} "
-                local confirm
-                { read -r confirm </dev/tty; } 2>/dev/null || { echo; log_error "Нет доступа к терминалу для ввода. Выход."; exit 1; }
-                if [[ -z "$confirm" || "$confirm" =~ ^[yY]$ ]]; then
-                    remove_syn_fix || true
-                else
-                    log_info "Отмена удаления"
-                fi
-                echo ""
-                wait_key "Нажмите любую клавишу для возврата в меню..."
-                continue
-            fi
-            
-            if [ "$nft_status" != "inactive" ]; then
-                log_info "Обнаружен nftables SYN FIX (mtpr_synfix). Удалить?"
-                echo -en "  ${BOLD}Удалить? [Y/n]:${NC} "
-                local confirm
-                { read -r confirm </dev/tty; } 2>/dev/null || { echo; log_error "Нет доступа к терминалу для ввода. Выход."; exit 1; }
-                if [[ -z "$confirm" || "$confirm" =~ ^[yY]$ ]]; then
-                    remove_syn_fix || true
-                else
-                    log_info "Отмена удаления"
-                fi
-                echo ""
-                wait_key "Нажмите любую клавишу для возврата в меню..."
-                continue
-            fi
-            
-            install_syn_fix || true
-            ;;
-        2)
-            optimization_menu
-            ;;
-        3)
-            open_proxy_menu
-            ;;
+        1) last_choice=1; fix_hub_menu ;;
+        2) last_choice=2; open_proxy_menu ;;
+        3) last_choice=3; optimization_menu ;;
         4)
+            last_choice=4
             echo ""
-            install_node_manager
-            ;;
-        5)
-            echo ""
-            update_script
-            ;;
-        6)
-            check_censor
-            ;;
-        7)
-            echo ""
-            OPENSSL_VERSION=$(openssl version 2>/dev/null | awk '{print $2}')
-            REQUIRED_VERSION="3.5"
-            
-            if [ -z "$OPENSSL_VERSION" ]; then
-                log_error "Не удалось определить версию OpenSSL"
-                wait_key "Нажмите любую клавишу для возврата в меню..."
-                continue
+            local _ssl_bin="openssl" _ssl_ver=""
+            if declare -f meko_detect_tls_stack >/dev/null 2>&1; then
+                meko_detect_tls_stack
+                if meko_ver_ge "${MEKO_SSL_SYS:-}" "3.5"; then
+                    _ssl_ver="$MEKO_SSL_SYS"
+                elif [ -n "${MEKO_SSL_CUSTOM_BIN:-}" ]; then
+                    _ssl_bin="$MEKO_SSL_CUSTOM_BIN"
+                    _ssl_ver="$MEKO_SSL_CUSTOM"
+                else
+                    _ssl_ver="${MEKO_SSL_SYS:-}"
+                fi
+            else
+                _ssl_ver=$(openssl version 2>/dev/null | awk '{print $2}')
             fi
-            
-            if [[ "$(printf '%s\n' "$REQUIRED_VERSION" "$OPENSSL_VERSION" | sort -V | head -n1)" != "$REQUIRED_VERSION" ]]; then
-                echo ""
-                echo -e "  ${RED}${BOLD}❌ Данная функция доступна только на ОС с OpenSSL 3.5 и выше${NC}"
-                echo -e "  ${YELLOW}Ваша версия OpenSSL: ${OPENSSL_VERSION}${NC}"
+            if [ -z "$_ssl_ver" ] || [ "$(printf '%s\n3.5\n' "$_ssl_ver" | sort -V | head -1)" != "3.5" ]; then
+                echo -e "  ${YELLOW}[!]${NC} Для локальной PQ-проверки домена нужен бинарник OpenSSL 3.5+ (найден: ${_ssl_ver:-нет})."
+                echo -e "  ${DIM}    Если OpenSSL 3.5 встроен в nginx — SelfSteal работает нормально; домен можно проверить через @Sni_checker_bot.${NC}"
                 echo ""
                 wait_key "Нажмите любую клавишу для возврата в меню..."
                 continue
             fi
-            
             CHECKER_SCRIPT="$INSTALL_DIR/proxy_checker.py"
             if [ -f "$CHECKER_SCRIPT" ]; then
                 chmod +x "$CHECKER_SCRIPT"
-                python3 "$CHECKER_SCRIPT"
+                OPENSSL_BIN="$_ssl_bin" python3 "$CHECKER_SCRIPT" || true
             else
                 log_error "Файл $CHECKER_SCRIPT не найден"
                 wait_key "Нажмите любую клавишу для возврата в меню..."
             fi
             ;;
-
-        8)
+        5) last_choice=5; check_censor ;;
+        6)
+            last_choice=6
             echo ""
             if ensure_data_script "data/extra_menu.sh"; then
                 run_menu_script "$INSTALL_DIR/data/extra_menu.sh"
@@ -1550,12 +1469,14 @@ main_menu() {
                 wait_key "Нажмите любую клавишу для возврата в меню..."
             fi
             ;;
-        9)
-            remove_mekopr_menu
+        7) last_choice=7; echo ""; install_node_manager ;;
+        8) last_choice=8; echo ""; update_script ;;
+        9) last_choice=9; remove_mekopr_menu ;;
+        ""|__REFRESH__)
+            continue
             ;;
-        0 | q | Q)
-            echo ""
-            log_info "Выход"
+        0|__BACK__|q|Q)
+            _print_exit_hint
             exit 0
             ;;
         *)
@@ -1568,149 +1489,26 @@ main_menu() {
 
 # ── Обновление скрипта ──────────────────────────────────────────
 update_script() {
-    local BASE_URL="https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main"
-    local MANIFEST_URL="$BASE_URL/data/manifest.txt"
-    local MANIFEST_FILE="/tmp/manifest_update.txt"
-    local url="$BASE_URL/main.sh"
-    local temp
-    temp="/tmp/$(basename "$SELF_PATH").new.$$" || temp=""
-
     echo ""
-    echo -e "  ${GREEN}[✓]${NC} Скачиваем новую версию main.sh..."
-    if curl -fsSL "$url" -o "$temp"; then
-        chmod +x "$temp"
-    else
-        echo -e "  ${RED}[✗]${NC} Ошибка скачивания main.sh"
-        rm -f "$temp"
-        return 1
-    fi
-
-    echo -e "  ${BLUE}[i]${NC} Загрузка данных..."
-    if ! curl -fsSL "$MANIFEST_URL" -o "$MANIFEST_FILE"; then
-        echo -e "  ${RED}[✗]${NC} Не удалось загрузить информацию о необходимых файлах"
-        rm -f "$MANIFEST_FILE"
-        rm -f "$temp"
-        return 1
-    fi
-
-    SCRIPT_NAME=$(basename "$SELF_PATH")
-
-    echo -e "  ${BLUE}[i]${NC} Исполняемый файл: ${SCRIPT_NAME}"
-    echo ""
-
-    mkdir -p "$INSTALL_DIR"
-    mkdir -p "$INSTALL_DIR/proxys"
-    mkdir -p "$INSTALL_DIR/data"
-
-    download_file() {
-        local file="$1"
-        local desc="$2"
-        local url="$BASE_URL/$file"
-        local dest="$INSTALL_DIR/$file"
-        local name
-        name=$(basename "$file") || name=""
-        
-        local size
-        size=$(curl -sI "$url" 2>/dev/null | grep -i "Content-Length" | awk '{print $2}' | tr -d '\r') || size=""
-        local size_str="?"
-        if [ -n "$size" ] && [ "$size" -gt 0 ] 2>/dev/null; then
-            if [ "$size" -gt 1048576 ]; then
-                local mb=$((size / 1048576))
-                local remainder=$(((size % 1048576) / 104857))
-                if [ "$remainder" -gt 0 ]; then
-                    size_str="${mb}.${remainder} MB"
-                else
-                    size_str="${mb} MB"
-                fi
-            elif [ "$size" -gt 1024 ]; then
-                size_str="$((size / 1024)) KB"
-            else
-                size_str="$size B"
-            fi
-        fi
-        
-        echo -e "  ${CYAN}⏳${NC}${BOLD} Загрузка ${GREEN}${BOLD}${name}${NC}${BOLD} (${desc})"
-        
-        if curl -fsSL "$url" -o "$dest" 2>/dev/null; then
-            echo -e "  ${GREEN}${BOLD}✓${NC}${BOLD} Скачан успешно:${NC} ${GREEN}${BOLD}${name}${NC} (${size_str})"
-            chmod +x "$dest" 2>/dev/null || true
-            return 0
-        else
-            echo -e "  ${RED}✗${NC} ${RED}${name}${NC} — ошибка загрузки"
+    if ! declare -f meko_sync_files >/dev/null 2>&1; then
+        ensure_data_script "data/common.sh" && . "${INSTALL_DIR}/data/common.sh" || {
+            log_error "Не удалось загрузить data/common.sh для обновления"
             return 1
-        fi
-    }
-    echo -e "  ${BOLD}Чтение файлов из репозитория для загрузки и подготовка к установке...${NC}"
-    echo ""
-
-    FILES_TO_DOWNLOAD=()
-    while IFS='|' read -r file_path description; do
-        [[ "$file_path" =~ ^[[:space:]]*#.*$ ]] && continue
-        [ -z "$file_path" ] && continue
-
-        file_path="${file_path#"${file_path%%[![:space:]]*}"}"
-        file_path="${file_path%"${file_path##*[![:space:]]}"}"
-        description="${description#"${description%%[![:space:]]*}"}"
-        description="${description%"${description##*[![:space:]]}"}"
-        [ -z "$file_path" ] && continue
-
-        FILES_TO_DOWNLOAD+=("$file_path|$description")
-        
-    done < "$MANIFEST_FILE"
-
-    echo -e "  ${BOLD}Файлы для загрузки (${#FILES_TO_DOWNLOAD[@]} шт.):${NC}"
-    for entry in "${FILES_TO_DOWNLOAD[@]}"; do
-        IFS='|' read -r file_path desc <<< "$entry"
-        echo -e "    ${DIM}• ${file_path}${NC} (${desc})"
-    done
-    echo ""
-
-    echo -e "  ${BOLD}Загрузка файлов...${NC}"
-    echo ""
-
-    for entry in "${FILES_TO_DOWNLOAD[@]}"; do
-        IFS='|' read -r file_path description <<< "$entry"
-        download_file "$file_path" "$description"
-    done
-
-    echo ""
-    local failed=0
-    for entry in "${FILES_TO_DOWNLOAD[@]}"; do
-        IFS='|' read -r file_path description <<< "$entry"
-        if [ ! -f "$INSTALL_DIR/$file_path" ]; then
-            echo -e "  ${RED}[✗]${NC} Файл не найден: $file_path"
-            failed=1
-        fi
-    done
-
-    if [ $failed -eq 1 ]; then
-        echo -e "  ${RED}[✗]${NC} Обновление не удалось: некоторые файлы не загружены"
-        echo -e "  ${YELLOW}Проверьте подключение к интернету и доступность репозитория.${NC}"
-        echo -e "  ${YELLOW}Попробуйте обновить позже.${NC}"
-        rm -f "$MANIFEST_FILE"
-        rm -f "$temp"
+        }
+    fi
+    if ! meko_sync_files "$INSTALL_DIR"; then
+        [ "$MEKOPR_CLI" = true ] || wait_key "Нажмите любую клавишу для возврата в меню..."
         return 1
     fi
-
-    echo -ne "  ${CYAN}[+]${NC} Установка прав выполнения... "
-    chmod +x "$INSTALL_DIR/proxys/"*.sh 2>/dev/null || true
-    chmod +x "$INSTALL_DIR"/*.py 2>/dev/null || true
-    echo -e "${GREEN}✓${NC}"
-
-    rm -f "$MANIFEST_FILE"
-
-    if mv "$temp" "$SELF_PATH"; then
-        echo -e "  ${GREEN}[✓]${NC} Обновление успешно!"
+    ln -sf "${INSTALL_DIR}/main.sh" /usr/local/bin/mekopr 2>/dev/null || true
+    ln -sf "${INSTALL_DIR}/main.sh" /usr/local/bin/meko 2>/dev/null || true
+    log_success "MEKO Manager успешно обновлён!"
+    if [ "$MEKOPR_CLI" != true ]; then
         echo ""
-        wait_key "Нажмите любую клавишу для возврата в меню..."
-        exec bash "$SELF_PATH"
-    else
-        echo -e "  ${RED}[✗]${NC} Не удалось перезаписать файл"
-        rm -f "$temp"
-        echo ""
-        wait_key "Нажмите любую клавишу для возврата в меню..."
-        return 1
+        wait_key "Нажмите любую клавишу для перезапуска меню..."
+        exec bash "${INSTALL_DIR}/main.sh"
     fi
+    return 0
 }
 
 # ── Установка/обновление Node Manager ──────────────────────────
@@ -1949,6 +1747,7 @@ _cli_open() {
         services)        rel="data/services_menu.sh" ;;
         extra)           rel="data/extra_menu.sh" ;;
         caddy)           rel="proxys/caddy_pq.sh" ;;
+        vpn)             rel="install_vpn.sh" ;;
         nodes|node|manager) rel="remote_ctl/node_manager.sh" ;;
         *) log_error "Неизвестный раздел: $target"; _cli_usage; return 2 ;;
     esac
@@ -2098,7 +1897,7 @@ if [ $# -gt 0 ]; then
             main_menu "$@"
             exit $?
             ;;
-        telemt|proxy|proxies|zig|mtprotozig|mtg|mtdd|docker|panel|fix|rules|geoip|shaping|security|sec|backup|services|extra|caddy|nodes|node|manager)
+        telemt|proxy|proxies|zig|mtprotozig|mtg|mtdd|docker|panel|fix|rules|geoip|shaping|security|sec|backup|services|extra|caddy|vpn|nodes|node|manager)
             _cli_open "$@"
             exit $?
             ;;

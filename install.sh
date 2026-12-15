@@ -76,8 +76,8 @@ _web_make_link() {
     printf 'tg://webproxy?server=%s%%2F%s%%2F&secret=%s' "$host" "${path//\//%2F}" "$b64"
 }
 
-# ── Цвета (только когда stdout — терминал; в пайп/файл не течём ESC) ──
-if [ -t 1 ]; then
+# ── Цвета (только когда stdout — терминал и не запрещены NO_COLOR / TERM=dumb) ──
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
     RED='\033[0;31m'
     GREEN='\033[0;32m'
     YELLOW='\033[0;33m'
@@ -120,6 +120,13 @@ download_file() {
 ensure_file() {
     local file="$1"
     local dest="$INSTALL_DIR/$file"
+
+    if [ -n "${MEKO_LOCAL_SRC:-}" ] && [ -s "${MEKO_LOCAL_SRC}/${file}" ]; then
+        mkdir -p "$(dirname "$dest")"
+        cp -f "${MEKO_LOCAL_SRC}/${file}" "$dest"
+        chmod +x "$dest" 2>/dev/null || true
+        return 0
+    fi
     
     if [ ! -f "$dest" ]; then
         log_info "Скачивание $file..."
@@ -310,20 +317,20 @@ detect_telemt_advanced() {
     # 4. Получаем параметры из конфига
     if [ -n "$DETECTED_CONFIG_PATH" ] && [ -f "$DETECTED_CONFIG_PATH" ]; then
         DETECTED_PORT=$(_toml_get_value "port" "$DETECTED_CONFIG_PATH")
-        DETECTED_IP=$(grep -E '^ip[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
-        DETECTED_PUBLIC_HOST=$(grep -E '^public_host[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
+        DETECTED_IP=$(grep -E '^ip[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
+        DETECTED_PUBLIC_HOST=$(grep -E '^public_host[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
         DETECTED_TLS_DOMAIN=$(grep -E '^tls_domain[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
         
         # Ищем секрет - сначала в секции [access.users], потом во всем файле
-        DETECTED_SECRET=$(sed -n '/^\[access\.users\]/,/^\[/p' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -E '=' | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
+        DETECTED_SECRET=$(sed -n '/^\[access\.users\]/,/^\[/p' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -E '=' | grep -v '^[[:space:]]*#' | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
         if [ -z "$DETECTED_SECRET" ]; then
-            DETECTED_SECRET=$(grep -E '^[[:space:]]*[^#]*[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
+            DETECTED_SECRET=$(grep -E '^[[:space:]]*[^#]*[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^[[:space:]]*#' | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
         fi
         
         # Проверяем режимы
-        DETECTED_CLASSIC=$(grep -E '^classic[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
-        DETECTED_SECURE=$(grep -E '^secure[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
-        DETECTED_TLS=$(grep -E '^tls[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
+        DETECTED_CLASSIC=$(grep -E '^classic[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
+        DETECTED_SECURE=$(grep -E '^secure[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
+        DETECTED_TLS=$(grep -E '^tls[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
     fi
     
     echo "$DETECTED_CONFIG_PATH:$DETECTED_PORT:$DETECTED_IP:$DETECTED_PUBLIC_HOST:$DETECTED_CLASSIC:$DETECTED_SECURE:$DETECTED_TLS:$DETECTED_TLS_DOMAIN:$DETECTED_SECRET"
@@ -606,35 +613,41 @@ get_latest_telemt_version() {
 }
 
 # ── Функция скачивания и подстановки WEB-конфига ────────────
+# setup_web_config <user> <secret> <web_host> <web_ip> [mtproto_port|"none"] [mt_sni]
 setup_web_config() {
     local web_user="$1"
     local web_secret="$2"
     local web_host="$3"
     local web_ip="$4"
+    local mt_port="${5:-9443}"
+    local mt_sni="${6:-$web_host}"
     local config_path
     config_path=$(get_config_path)
-    
-    # Скачиваем шаблон webconfig.txt во временный файл (непредсказуемое имя)
-    local web_template
-    web_template=$(mktemp /tmp/webconfig.XXXXXX.txt 2>/dev/null) || web_template=""
-    if [ -z "$web_template" ]; then
-        log_error "Не удалось создать временный файл для шаблона WEB-конфига"
-        return 1
-    fi
-    log_info "Скачивание шаблона WEB-конфига..."
-    if ! curl -fsSL "$BASE_URL/data/webconfig.txt" -o "$web_template"; then
-        log_error "Не удалось скачать шаблон webconfig.txt"
-        rm -f "$web_template"
-        return 1
-    fi
-    
-    # Проверяем обязательные параметры
+
     if [ -z "$web_host" ]; then
         log_error "WEB-хост (домен) обязателен. Укажите -web-host"
-        rm -f "$web_template"
         return 1
     fi
-    
+
+    local web_template
+    web_template=$(mktemp /tmp/webconfig.XXXXXX.txt 2>/dev/null) || {
+        log_error "Не удалось создать временный файл для шаблона WEB-конфига"
+        return 1
+    }
+
+    if [ -n "${MEKO_LOCAL_SRC:-}" ] && [ -s "${MEKO_LOCAL_SRC}/data/webconfig.txt" ]; then
+        cp -f "${MEKO_LOCAL_SRC}/data/webconfig.txt" "$web_template"
+    elif [ -s "${INSTALL_DIR}/data/webconfig.txt" ]; then
+        cp -f "${INSTALL_DIR}/data/webconfig.txt" "$web_template"
+    else
+        log_info "Скачивание шаблона WEB-конфига..."
+        if ! curl -fsSL "$BASE_URL/data/webconfig.txt" -o "$web_template"; then
+            log_error "Не удалось скачать шаблон webconfig.txt"
+            rm -f "$web_template"
+            return 1
+        fi
+    fi
+
     if [ -z "$web_ip" ]; then
         web_ip=$(get_public_ip)
         if [ -z "$web_ip" ]; then
@@ -644,47 +657,54 @@ setup_web_config() {
         fi
         log_info "Внешний IP определён: $web_ip"
     fi
-    
-    # Генерируем секрет, если не передан
-    if [ -z "$web_secret" ]; then
-        web_secret=$(generate_secret)
-    fi
-    
-    # Если пользователь не указан, используем "webuser"
+
+    [ -z "$web_secret" ] && web_secret=$(generate_secret)
     if [ -z "$web_user" ]; then
         web_user="webuser"
         log_info "Имя пользователя не указано, используем: $web_user"
     fi
-    
-    # Читаем шаблон и подставляем значения ПО КЛЮЧАМ (не по литералам:
-    # правки data/webconfig.txt не должны ломать подстановку)
-    local web_config_content esc_host esc_ip esc_secret
+
+    local web_config_content esc_host esc_sni esc_ip esc_secret
     esc_host=$(printf '%s' "$web_host" | sed 's/[&#\\]/\\&/g')
+    esc_sni=$(printf '%s' "$mt_sni" | sed 's/[&#\\]/\\&/g')
     esc_ip=$(printf '%s' "$web_ip" | sed 's/[&#\\]/\\&/g')
     esc_secret=$(printf '%s' "$web_secret" | sed 's/[&#\\]/\\&/g')
     web_config_content=$(sed -E \
-        -e "s#^([[:space:]]*tls_domain[[:space:]]*=[[:space:]]*)\"[^\"]*\"#\1\"$esc_host\"#" \
+        -e "s#^([[:space:]]*tls_domain[[:space:]]*=[[:space:]]*)\"[^\"]*\"#\1\"$esc_sni\"#" \
         -e "s#^([[:space:]]*host[[:space:]]*=[[:space:]]*)\"[^\"]*\"#\1\"$esc_host\"#" \
         -e "s#^([[:space:]]*public_addr[[:space:]]*=[[:space:]]*)\"[^\"]*\"#\1\"$esc_ip:443\"#" \
         -e "s#^([[:space:]]*hello[[:space:]]*=[[:space:]]*)\"[^\"]*\"#\1\"$esc_secret\"#" \
         "$web_template")
 
-    # Проверяем, что подстановка реально произошла (иначе тихий no-op)
     if ! grep -qF -- "$web_host" <<< "$web_config_content" \
+       || ! grep -qF -- "$mt_sni" <<< "$web_config_content" \
        || ! grep -qF -- "$web_ip:443" <<< "$web_config_content" \
        || ! grep -qF -- "$web_secret" <<< "$web_config_content" \
        || grep -qF -- 'CHANGE_ME_32HEX' <<< "$web_config_content"; then
-        log_error "Не удалось подставить значения в WEB-конфиг (проверьте ключи tls_domain/host/public_addr/access.users в data/webconfig.txt)"
+        log_error "Не удалось подставить значения в WEB-конфиг (проверьте data/webconfig.txt)"
         rm -f "$web_template"
         return 1
     fi
-    
-    # Заменяем имя пользователя в access.users (если отличается от "hello")
+
     if [ "$web_user" != "hello" ]; then
         web_config_content="${web_config_content//hello = /$web_user = }"
         web_config_content="${web_config_content//show = \[\"hello\"\]/show = [\"$web_user\"]}"
-        # Меняем в профиле
         web_config_content="${web_config_content//user = \"hello\"/user = \"$web_user\"}"
+    fi
+
+    if [ "$mt_port" = "none" ]; then
+        # Режим «Только WEB»: убираем публичный MTProto-listener, оставляем только 127.0.0.1:18080
+        web_config_content=$(printf '%s\n' "$web_config_content" | awk '
+            /^# ========== MTProto ==========/ { skip=1; next }
+            /^# ========== WEB ==========/ { skip=0 }
+            skip { next }
+            /^[[:space:]]*port[[:space:]]*=[[:space:]]*9443/ { print "port = 18080"; next }
+            /^[[:space:]]*classic[[:space:]]*=[[:space:]]*true/ { print "classic = false"; next }
+            /^[[:space:]]*tls[[:space:]]*=[[:space:]]*true/ { print "tls = false"; next }
+            { print }
+        ')
+    elif [[ "$mt_port" =~ ^[0-9]+$ ]] && [ "$mt_port" != "9443" ]; then
+        web_config_content="${web_config_content//port = 9443/port = $mt_port}"
     fi
 
     if ! grep -qF -- "show = [\"$web_user\"]" <<< "$web_config_content"; then
@@ -692,11 +712,13 @@ setup_web_config() {
         rm -f "$web_template"
         return 1
     fi
-    
-    # Сохраняем полученный конфиг
-    echo "$web_config_content" > "$config_path"
+
+    mkdir -p /var/lib/telemt/public
+    [ -f /var/lib/telemt/public/index.html ] || echo "OK" > /var/lib/telemt/public/index.html
+
+    mkdir -p "$(dirname "$config_path")"
+    printf '%s\n' "$web_config_content" > "$config_path"
     log_success "WEB-конфиг сохранён в $config_path"
-    
     rm -f "$web_template"
 }
 
@@ -742,35 +764,45 @@ setup_nginx() {
     echo "OK" > /var/lib/telemt/public/index.html
     log_success "Decoy создан: /var/lib/telemt/public/index.html"
     
-    # Получаем сертификат с временным отключением IPv6 (если нужно)
-    log_info "Получение SSL-сертификата для $web_host..."
-    # Временно отключаем IPv6, чтобы certbot не пытался использовать его
-    sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1
-    sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1
-    
-    if ! certbot --nginx -d "$web_host" --non-interactive --agree-tos --email admin@"$web_host" 2>/dev/null; then
-        # Если не получилось, пробуем standalone
-        systemctl stop nginx
-        if certbot certonly --standalone -d "$web_host" --non-interactive --agree-tos --email admin@"$web_host" 2>/dev/null; then
-            systemctl start nginx
-        else
-            log_error "Не удалось получить SSL-сертификат"
-            sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1
-            sysctl -w net.ipv6.conf.default.disable_ipv6=0 >/dev/null 2>&1
+    # Получаем сертификат (если действующий уже есть — не бьём лимиты Let's Encrypt)
+    local cert_full="/etc/letsencrypt/live/$web_host/fullchain.pem"
+    local cert_key="/etc/letsencrypt/live/$web_host/privkey.pem"
+    if [ -s "$cert_full" ] && [ -s "$cert_key" ] && openssl x509 -checkend 604800 -noout -in "$cert_full" >/dev/null 2>&1; then
+        log_info "Действующий SSL-сертификат для $web_host уже есть — используем его"
+    else
+        log_info "Получение SSL-сертификата для $web_host..."
+        sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1 || true
+        sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1 || true
+
+        local cert_ok=false
+        if systemctl is-active --quiet nginx 2>/dev/null; then
+            if certbot --nginx -d "$web_host" --non-interactive --agree-tos --email admin@"$web_host" 2>/dev/null; then
+                cert_ok=true
+            fi
+        fi
+        if [ "$cert_ok" != true ]; then
+            systemctl stop nginx >/dev/null 2>&1 || true
+            nginx -s stop >/dev/null 2>&1 || true
+            if certbot certonly --standalone -d "$web_host" --non-interactive --agree-tos --email admin@"$web_host" 2>/dev/null; then
+                cert_ok=true
+            fi
+        fi
+
+        sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1 || true
+        sysctl -w net.ipv6.conf.default.disable_ipv6=0 >/dev/null 2>&1 || true
+
+        if [ "$cert_ok" != true ]; then
+            log_error "Не удалось получить SSL-сертификат для $web_host"
             return 1
         fi
+        log_success "SSL-сертификат получен"
     fi
-    
-    # Включаем IPv6 обратно
-    sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1
-    sysctl -w net.ipv6.conf.default.disable_ipv6=0 >/dev/null 2>&1
-    
-    log_success "SSL-сертификат получен"
     
     # Создаём конфиг Nginx
     local nginx_config
     if [ -d /etc/nginx/sites-available ]; then
         nginx_config="/etc/nginx/sites-available/default"
+        [ -d /etc/nginx/sites-enabled ] && ln -sf "$nginx_config" /etc/nginx/sites-enabled/default
     else
         nginx_config="/etc/nginx/conf.d/telemt-web.conf"
     fi
@@ -826,168 +858,298 @@ EOF
         setsebool -P httpd_can_network_connect 1 >/dev/null 2>&1 || true
     fi
 
-    # Проверяем и перезагружаем Nginx
-    if nginx -t 2>/dev/null; then
-        systemctl enable nginx >/dev/null 2>&1 || true
-        systemctl restart nginx
-        log_success "Nginx перезагружен с новым конфигом"
-    else
+    # Проверяем и перезагружаем Nginx (явная проверка rc: внутри `if setup_nginx` set -e отключён)
+    if ! nginx -t 2>/dev/null; then
         log_error "Конфигурация Nginx невалидна"
         return 1
     fi
-    
+    nginx -s stop >/dev/null 2>&1 || true
+    systemctl enable nginx >/dev/null 2>&1 || true
+    if ! systemctl restart nginx; then
+        log_error "Не удалось запустить Nginx (проверьте, не занят ли порт 443)"
+        return 1
+    fi
+    log_success "Nginx перезагружен с новым конфигом"
     log_success "Nginx настроен для $web_host"
 }
 
-# ── СТАРОЕ МЕНЮ (ПРОКСИ) ──────────────────────────────────────
-show_proxy_menu() {
-    if [ -t 1 ]; then clear 2>/dev/null || printf '\033[2J\033[H'; fi
-    echo ""
-    echo -e "  ${CYAN}${BOLD}⚙️ ${NC}${BOLD}Meko Manager ${CYAN}${BOLD} v1.9 ${CYAN}${BOLD}| ${NC}${BOLD}Меню proxy ⚙️${NC}"
-    echo -e "  ${BOLD}${DIM}═════════════════════════════════════════════════${NC}"
-    echo ""
-    echo -e "  ${BOLD}Выберите вариант установки:${NC}"
-    echo ""
-    echo -e "  ${GREEN}[1]${NC}  ${BOLD}Стандартная установка${NC}  ${GREEN}${BOLD}(рекомендуется)${NC}"
-    echo -e "       ${DIM}Установит MEKO Launcher и все необходимые файлы${NC}"
-    echo -e "       ${DIM}Для дальнейшей работы и управления Mtproto proxy"
-    echo ""
-    echo -e "  ${CYAN}[2]${NC}  ${BOLD}Автоматическая установка${NC}  ${CYAN}(для новичков)${NC}"
-    echo -e "       ${DIM}Откроет меню автоматической и полуавтоматической установки прокси${NC}"
-    echo -e ""
-    echo -e "       ${DIM}Полуавтоматический вариант попросит ввести кастомные параметры"
-    echo -e "       ${DIM}Автоматический вариант установит универсальные параметры сам"
-    echo ""
-    echo -e "  ${RED}${BOLD}[0]${NC}  ${RED}${BOLD}Назад ${NC}"
-    echo ""
-    echo -en "  ${NC}${BOLD}Ввод (${GREEN}${BOLD}Enter${NC}${BOLD} - стандартная установка):${NC} "
-
-    if ! { read -r choice </dev/tty; } 2>/dev/null; then
-        echo ""
-        echo -e "  ${RED}[✗]${NC} Не удалось прочитать ввод. Запустите скрипт интерактивно."
-        exit 1
+# ── Вспомогательный TTY-ввод для мастера ─────────────────────
+_inst_read() {
+    local _var="$1" _prompt="${2:-}" _val=""
+    [ -n "$_prompt" ] && echo -en "$_prompt" >&2
+    if ! { : </dev/tty; } 2>/dev/null; then
+        printf -v "$_var" '%s' ""
+        return 1
     fi
-
-    case "$choice" in
-        0)
-            echo ""
-            log_info "Возврат в главное меню..."
-            return 0
-            ;;
-        2)
-            echo ""
-            log_info "Запуск автоустановки..."
-            if ensure_file "install_auto.sh"; then
-                bash "$INSTALL_DIR/install_auto.sh"
-                exit 0
-            else
-                log_error "Не удалось загрузить install_auto.sh"
-                exit 1
-            fi
-            ;;
-        3)
-            echo ""
-            log_info "Запуск ручной установки..."
-            if ensure_file "install_manual.sh"; then
-                bash "$INSTALL_DIR/install_manual.sh"
-                exit 0
-            else
-                log_error "Не удалось загрузить install_manual.sh"
-                exit 1
-            fi
-            ;;
-        *)
-            # 1 или Enter — стандартная установка
-            echo ""
-            log_info "Запуск стандартной установки MEKO Launcher..."
-            if ensure_file "install_main.sh"; then
-                bash "$INSTALL_DIR/install_main.sh"
-                exit 0
-            else
-                log_error "Не удалось загрузить install_main.sh"
-                exit 1
-            fi
-            ;;
-    esac
+    if ! { IFS= read -r _val </dev/tty; } 2>/dev/null; then
+        echo "" >&2
+        printf -v "$_var" '%s' ""
+        return 1
+    fi
+    printf -v "$_var" '%s' "$_val"
+    return 0
 }
 
-# ── НОВОЕ ГЛАВНОЕ МЕНЮ ────────────────────────────────────────
-show_main_menu() {
-    while true; do
-        if [ -t 1 ]; then clear 2>/dev/null || printf '\033[2J\033[H'; fi
-        echo ""
-        echo -e "  ${CYAN}${BOLD}⚙️ ${NC}${BOLD}MEKO MANAGER ${CYAN}${BOLD}V1.95 ${NC}${BOLD}Меню установщика ${CYAN}${BOLD}⚙️${NC}"
-        echo -e "  ${BOLD}${DIM}═════════════════════════════════════════════════${NC}"
-        echo ""
-        echo -e "  ${BOLD}Выберите что вы хотите открыть:${NC}"
-        echo ""
-        echo -e "  ${GREEN}[1]${NC}  ${BOLD}Меню proxy${NC}"
-        echo -e "       ${DIM}Меню установки Mtproto фикса, proxy,  ${NC}"
-        echo -e "       ${DIM}И/или Meko Managerа для дальнейшего управления и "
-        echo -e "       ${DIM}Отслеживания работы"
-        echo ""
-        echo -e "  ${CYAN}[2]${NC}  ${BOLD}Меню VPN${NC}"
-        echo -e "       ${DIM}Меню автоматической установки${NC}"
-        echo -e "       ${DIM}VPN через 3x-ui или Remnawave"
-        echo ""
-        echo -e "  ${YELLOW}[3]${NC}  ${BOLD}Установка mtproxyl${NC}"
-        echo -e "       ${DIM}Установка Telegram MTProto прокси менеджера MTProxyL${NC}"
-        echo -e "       ${DIM}на базе движка telemt (Docker)${NC}"
-        echo -e "       ${DIM}Аналог MEKO"
-        echo ""
-        echo -e "  ${RED}${BOLD}[0]${NC}  ${RED}${BOLD}Выход${NC}"
-        echo ""
-        echo -en "  ${NC}${BOLD}Ввод (${GREEN}${BOLD}Enter${NC}${BOLD} - установка proxy):${NC} "
+_inst_detect_port() {
+    if [ -f "${INSTALL_DIR}/data/common.sh" ]; then
+        # shellcheck source=/dev/null
+        . "${INSTALL_DIR}/data/common.sh"
+        meko_detect_primary_port
+        return 0
+    fi
+    local info p=""
+    info=$(detect_telemt_advanced 2>/dev/null) || info=""
+    p=$(printf '%s\n' "$info" | cut -d: -f2)
+    if [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ]; then
+        printf '%s' "$p"; return 0
+    fi
+    printf '443'
+}
 
-        if ! { read -r choice </dev/tty; } 2>/dev/null; then
+_inst_launch_self() {
+    # Перезапускаем текущий install.sh с собранными флагами (работает и через curl|bash)
+    local runner=""
+    if [ -n "${MEKO_LOCAL_SRC:-}" ] && [ -f "${MEKO_LOCAL_SRC}/install.sh" ]; then
+        runner="${MEKO_LOCAL_SRC}/install.sh"
+    elif [ -f "$0" ] && [ "$(basename "$0")" = "install.sh" ]; then
+        runner="$0"
+    else
+        ensure_file "install.sh" || return 1
+        runner="${INSTALL_DIR}/install.sh"
+    fi
+    bash "$runner" "$@"
+}
+
+# ── Короткий мастер: прокси + фикс MEKO v6 ───────────────────
+run_guided_wizard() {
+    if [ -t 1 ]; then clear 2>/dev/null || printf '\033[2J\033[H'; fi
+    echo ""
+    echo -e "  ${CYAN}${BOLD}Мастер установки MEKO v2.3${NC}"
+    echo -e "  ${DIM}Enter принимает значение в [скобках]${NC}"
+    echo -e "  ${DIM}────────────────────────────────────${NC}"
+    echo ""
+    echo -e "  ${BOLD}1. Движок прокси:${NC}"
+    echo -e "  ${GREEN}[1]${NC} ${BOLD}Telemt ★${NC} ${DIM}(MTProto / WEB / оба)${NC}"
+    echo -e "  ${CYAN}[2]${NC} ${BOLD}mtdd${NC} ${DIM}(C++20 FakeTLS)${NC}"
+    echo -e "  ${CYAN}[3]${NC} ${BOLD}MTProto.zig${NC} ${DIM}(Zig MTProto)${NC}"
+    echo -e "  ${CYAN}[4]${NC} ${BOLD}MTG${NC} ${DIM}(Go MTProto 2.x)${NC}"
+    echo -e "  ${DIM}[0] Назад${NC}"
+    echo ""
+    local eng=""
+    _inst_read eng "  ${BOLD}Движок [1]:${NC} " || return 1
+    eng=$(trim "$eng"); [ -z "$eng" ] && eng="1"
+    [ "$eng" = "0" ] && return 0
+
+    local args=() mode="mtproto" port="443" domain="www.ozon.ru" web_host="" web_user="webuser" do_nginx="y" do_fix="y" fix_ports=""
+    case "$eng" in
+        1)
+            args+=(-telemt)
             echo ""
-            echo -e "  ${RED}[✗]${NC} Не удалось прочитать ввод."
-            exit 1
+            echo -e "  ${BOLD}2. Режим работы Telemt:${NC}"
+            echo -e "  ${GREEN}[1]${NC} ${BOLD}Только MTProto${NC} ${DIM}(tg://proxy, без домена)${NC}"
+            echo -e "  ${CYAN}[2]${NC} ${BOLD}Только WEB-прокси${NC} ${DIM}(tg://webproxy, домен + :443)${NC}"
+            echo -e "  ${CYAN}[3]${NC} ${BOLD}MTProto + WEB${NC} ${DIM}(MTProto + WEB на :443)${NC}"
+            echo ""
+            local m=""
+            _inst_read m "  ${BOLD}Режим [1]:${NC} " || return 1
+            m=$(trim "$m"); [ -z "$m" ] && m="1"
+            case "$m" in
+                2) mode="web-only" ;;
+                3) mode="both" ;;
+                *) mode="mtproto" ;;
+            esac
+            ;;
+        2) args+=(-mtdd) ;;
+        3) args+=(-zig) ;;
+        4) args+=(-mtg) ;;
+        *) log_error "Неверный выбор движка"; sleep 1; return 0 ;;
+    esac
+
+    echo ""
+    if [ "$mode" = "mtproto" ]; then
+        local p_in="" d_in=""
+        _inst_read p_in "  ${BOLD}Порт прокси [443]:${NC} " || return 1
+        p_in=$(trim "$p_in"); [ -n "$p_in" ] && port="$p_in"
+        _inst_read d_in "  ${BOLD}SNI домен для FakeTLS [www.ozon.ru]:${NC} " || return 1
+        d_in=$(trim "$d_in"); [ -n "$d_in" ] && domain="$d_in"
+        args+=(-port "$port" -domain "$domain")
+        [ "$eng" = "1" ] && args+=(-version latest)
+        fix_ports="$port"
+    elif [ "$mode" = "web-only" ]; then
+        while true; do
+            _inst_read web_host "  ${BOLD}Домен для WEB-прокси (A-запись → этот сервер):${NC} " || return 1
+            web_host=$(trim "$web_host")
+            _is_host "$web_host" && break
+            log_error "Нужен корректный домен вида proxy.example.com"
+        done
+        local wu="" ng=""
+        _inst_read wu "  ${BOLD}Имя WEB-пользователя [webuser]:${NC} " || return 1
+        wu=$(trim "$wu"); [ -n "$wu" ] && web_user="$wu"
+        _inst_read ng "  ${BOLD}Настроить Nginx + SSL (Certbot) на :443 автоматически? [Y/n]:${NC} " || return 1
+        ng=$(trim "$ng"); [[ "$ng" =~ ^[nNнН] ]] && do_nginx="n"
+        args+=(-version latest -domain "$web_host" -web-only -web-host "$web_host" -web-user "$web_user" -web-secret "$(generate_secret)")
+        [ "$do_nginx" = "y" ] && args+=(-nginx)
+        fix_ports="443"
+    else
+        # both: MTProto + WEB вместе
+        port="9443"
+        local p_in="" d_in="" wu="" ng=""
+        _inst_read p_in "  ${BOLD}Порт MTProto (443 займёт WEB/Nginx) [9443]:${NC} " || return 1
+        p_in=$(trim "$p_in"); [ -n "$p_in" ] && port="$p_in"
+        _inst_read d_in "  ${BOLD}SNI домен для MTProto [www.ozon.ru]:${NC} " || return 1
+        d_in=$(trim "$d_in"); [ -n "$d_in" ] && domain="$d_in"
+        while true; do
+            _inst_read web_host "  ${BOLD}Домен для WEB-прокси (A-запись → этот сервер):${NC} " || return 1
+            web_host=$(trim "$web_host")
+            _is_host "$web_host" && break
+            log_error "Нужен корректный домен вида proxy.example.com"
+        done
+        _inst_read wu "  ${BOLD}Имя WEB-пользователя [webuser]:${NC} " || return 1
+        wu=$(trim "$wu"); [ -n "$wu" ] && web_user="$wu"
+        _inst_read ng "  ${BOLD}Настроить Nginx + SSL (Certbot) на :443 автоматически? [Y/n]:${NC} " || return 1
+        ng=$(trim "$ng"); [[ "$ng" =~ ^[nNнН] ]] && do_nginx="n"
+        args+=(-version latest -port "$port" -domain "$domain" -web -web-host "$web_host" -web-user "$web_user" -web-secret "$(generate_secret)")
+        [ "$do_nginx" = "y" ] && args+=(-nginx)
+        fix_ports="${port},443"
+    fi
+
+    echo ""
+    local fx=""
+    _inst_read fx "  ${BOLD}Применить фикс MEKO v6 (zapret2, 0% CPU на данных) на порт(ы) ${fix_ports}? [Y/n]:${NC} " || return 1
+    fx=$(trim "$fx")
+    if [[ "$fx" =~ ^[nNнН] ]]; then
+        args+=(-no-fix)
+    else
+        args+=(-fix -fix-type v4 -fix-profile v6 -fix-port "$fix_ports")
+    fi
+
+    echo ""
+    log_info "Запуск установки..."
+    _inst_launch_self "${args[@]}" || return 1
+    if { : </dev/tty; } 2>/dev/null && [ -x "${INSTALL_DIR}/main.sh" ]; then
+        echo ""
+        local open_m=""
+        _inst_read open_m "  ${BOLD}Открыть главное меню meko? [Y/n]:${NC} " || exit 0
+        [[ ! "$open_m" =~ ^[nNнН] ]] && exec "${INSTALL_DIR}/main.sh" </dev/tty
+    fi
+    exit 0
+}
+
+# ── Быстрая установка ТОЛЬКО фикса MEKO v6 на существующий прокси ──
+run_fix_only_wizard() {
+    local det_port p_in=""
+    det_port=$(_inst_detect_port)
+    echo ""
+    log_info "Режим: только фикс MEKO v6 (stateless SYN+ACK, 1 байт seq=S0)"
+    echo -e "  ${DIM}Автоопределён порт прокси: ${det_port} (можно список, например 443,9443)${NC}"
+    _inst_read p_in "  ${BOLD}Порт(ы) для фикса [${det_port}]:${NC} " || return 1
+    p_in=$(trim "$p_in"); [ -z "$p_in" ] && p_in="$det_port"
+    if ! _is_port_list "$p_in"; then
+        log_error "Некорректный порт: $p_in"
+        sleep 1
+        return 0
+    fi
+    _inst_launch_self -fix -fix-type v4 -fix-profile v6 -fix-port "$p_in" || return 1
+    if { : </dev/tty; } 2>/dev/null && [ -x "${INSTALL_DIR}/main.sh" ]; then
+        echo ""
+        local open_m=""
+        _inst_read open_m "  ${BOLD}Открыть главное меню meko? [Y/n]:${NC} " || exit 0
+        [[ ! "$open_m" =~ ^[nNнН] ]] && exec "${INSTALL_DIR}/main.sh" </dev/tty
+    fi
+    exit 0
+}
+
+# ── Единый чистый экран входа (3 понятных сценария) ──────────
+_inst_load_common() {
+    declare -f meko_menu >/dev/null 2>&1 && return 0
+    local _dir
+    _dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+    if [ -n "${MEKO_LOCAL_SRC:-}" ] && [ -r "${MEKO_LOCAL_SRC}/data/common.sh" ]; then
+        # shellcheck source=/dev/null
+        . "${MEKO_LOCAL_SRC}/data/common.sh"
+    elif [ -r "${INSTALL_DIR}/data/common.sh" ]; then
+        # shellcheck source=/dev/null
+        . "${INSTALL_DIR}/data/common.sh"
+    elif [ -r "${_dir}/data/common.sh" ]; then
+        # shellcheck source=/dev/null
+        . "${_dir}/data/common.sh"
+    fi
+}
+
+show_main_menu() {
+    _inst_load_common || true
+    local choice="" hdr="" rc=0
+    while true; do
+        if declare -f meko_menu >/dev/null 2>&1; then
+            hdr=$(meko_header "MEKO Manager v2.3" "MTProto / WEB Proxy & Fix")
+            rc=0
+            meko_menu choice "$hdr" "выход" "" \
+                "1|Прокси + фикс MEKO v6 ★|Мастер: Telemt (MTProto/WEB/оба), mtdd, Zig, MTG|green" \
+                "2|Только фикс MEKO v6|Автодетект порта → Enter → фикс активен|" \
+                "3|Открыть главное меню|Ставит команду meko / mekopr без мастера|" \
+                "0|Выход|Закрыть установщик|dim" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+                if [ "$rc" -eq 130 ]; then
+                    echo ""
+                    exit 0
+                fi
+                log_error "Интерактивный терминал недоступен. Используйте флаги: install.sh --help"
+                exit 1
+            fi
+        else
+            if [ -t 1 ]; then clear 2>/dev/null || printf '\033[2J\033[H'; fi
+            echo ""
+            echo -e "  ${CYAN}${BOLD}MEKO Manager v2.3${NC}"
+            echo -e "  ${DIM}MTProto / WEB Proxy & Fix${NC}"
+            echo -e "  ${DIM}────────────────────────────────────${NC}"
+            echo ""
+            echo -e "  ${GREEN}[1]${NC} ${BOLD}Прокси + фикс MEKO v6 ★${NC}"
+            echo -e "      ${DIM}Telemt (MTProto/WEB/оба), mtdd, Zig, MTG${NC}"
+            echo -e "  ${CYAN}[2]${NC} ${BOLD}Только фикс MEKO v6${NC}"
+            echo -e "      ${DIM}Автодетект порта → Enter → фикс активен${NC}"
+            echo -e "  ${CYAN}[3]${NC} ${BOLD}Открыть главное меню${NC}"
+            echo -e "      ${DIM}Ставит команду meko / mekopr без мастера${NC}"
+            echo -e "  ${DIM}[0] Выход${NC}"
+            echo ""
+
+            choice=""
+            if ! _inst_read choice "  ${BOLD}Выбор [${GREEN}1${NC}${BOLD}]:${NC} "; then
+                log_error "Интерактивный терминал недоступен. Используйте флаги: install.sh --help"
+                exit 1
+            fi
+            choice=$(trim "$choice")
+            [ -z "$choice" ] && choice="1"
         fi
 
         case "$choice" in
-            0)
+            0|__BACK__|q|Q)
                 echo ""
-                log_info "Выход..."
                 exit 0
                 ;;
+            ""|__REFRESH__)
+                continue
+                ;;
+            1)
+                run_guided_wizard || true
+                ;;
             2)
-                echo ""
-                log_info "Запуск установки VPN..."
-                if ensure_file "install_vpn.sh"; then
-                    bash "$INSTALL_DIR/install_vpn.sh"
-                else
-                    log_error "Не удалось загрузить install_vpn.sh"
-                fi
-                echo ""
-                echo -e "  ${GRAY}Нажмите Enter для возврата в главное меню...${NC}"
-                { read -r </dev/tty; } 2>/dev/null || true
+                run_fix_only_wizard || true
                 ;;
             3)
                 echo ""
-                log_info "Запуск установки mtproxyl..."
-                echo ""
-                local mtproxyl_tmp
-                mtproxyl_tmp=$(mktemp /tmp/mtproxyl.XXXXXX.sh 2>/dev/null) || mtproxyl_tmp=""
-                if [ -z "$mtproxyl_tmp" ]; then
-                    log_error "Не удалось создать временный файл для установщика mtproxyl"
-                elif curl -fsSL "https://raw.githubusercontent.com/Liafanx/MTProxyL/main/install.sh" -o "$mtproxyl_tmp" && [ -s "$mtproxyl_tmp" ]; then
-                    if bash "$mtproxyl_tmp"; then
-                        log_success "Установка mtproxyl завершена"
-                    else
-                        log_error "Установщик mtproxyl завершился с ошибкой"
-                    fi
+                log_info "Установка MEKO Manager..."
+                if [ -n "${MEKO_LOCAL_SRC:-}" ] && [ -f "${MEKO_LOCAL_SRC}/install_main.sh" ]; then
+                    exec bash "${MEKO_LOCAL_SRC}/install_main.sh"
+                elif ensure_file "install_main.sh"; then
+                    exec bash "$INSTALL_DIR/install_main.sh"
                 else
-                    log_error "Не удалось скачать установщик mtproxyl"
+                    log_error "Не удалось загрузить install_main.sh"
+                    exit 1
                 fi
-                [ -n "$mtproxyl_tmp" ] && rm -f "$mtproxyl_tmp" || true
-                echo ""
-                echo -e "  ${GRAY}Нажмите Enter для возврата в главное меню...${NC}"
-                { read -r </dev/tty; } 2>/dev/null || true
                 ;;
             *)
-                # 1 или Enter — меню proxy
-                show_proxy_menu
+                log_warning "Неверный выбор: $choice"
+                sleep 0.5
                 ;;
         esac
     done
@@ -1004,6 +1166,7 @@ FLAG_MTDD=""
 FLAG_FIX=""
 FLAG_NO_FIX=""
 FLAG_WEB=""
+FLAG_WEB_ONLY=""
 FLAG_NGINX=""
 FIX_TYPE=""              # v4 (zapret2, по умолчанию), v3, v2, nft
 FIX_PROFILE=""           # v6 (по умолчанию), v3.1, v3, v2, v1 — только для -fix-type v4
@@ -1085,6 +1248,11 @@ while [[ $# -gt 0 ]]; do
             ;;
         -web)
             FLAG_WEB="true"
+            shift
+            ;;
+        -web-only)
+            FLAG_WEB="true"
+            FLAG_WEB_ONLY="true"
             shift
             ;;
         -web-user)
@@ -1203,7 +1371,8 @@ while [[ $# -gt 0 ]]; do
             echo -e "    -ad_tag <тег>          добавить ad_tag в конфиг Telemt (в секцию [general])"
             echo -e "    -user <имя> [секрет]   добавить пользователя в [access.users] (если секрет не указан — будет запрошен или сгенерирован)"
             echo -e "    -public_host <домен>   добавить/обновить public_host в секции [server.links]"
-            echo -e "    -web                   установить Telemt в WEB-режиме"
+            echo -e "    -web                   установить Telemt в режиме MTProto + WEB"
+            echo -e "    -web-only              установить Telemt ТОЛЬКО в WEB-режиме (без публичного MTProto-порта)"
             echo -e "    -web-user <имя>        имя пользователя для WEB-режима (по умолчанию webuser)"
             echo -e "    -web-secret <секрет>   секрет для WEB-режима (если не указан — генерируется автоматически)"
             echo -e "    -web-host <домен>      домен для WEB-хоста (обязательно)"
@@ -1246,90 +1415,14 @@ done
 if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" || -n "$FLAG_FIX" || -n "$FLAG_WEB" ]]; then
 
     echo ""
-    echo -e "  ${CYAN}${BOLD}⚙️ АВТОМАТИЧЕСКАЯ УСТАНОВКА v0.82${NC}"
+    echo -e "  ${CYAN}${BOLD}MEKO Manager v2.3 — автоматическая установка${NC}"
     echo -e "  ${DIM}═════════════════════════════════════════════════${NC}"
     echo ""
 
     # ── 1. Запрос недостающих параметров ──────────────────────
 
-    # Домен (если ставится прокси)
-    if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" ]]; then
-        if [ -z "$DOMAIN" ]; then
-            # При обновлении домен берём из текущего конфига: иначе повторная
-            # установка молча переписывала tls_domain на ozon.ru.
-            default_sni_domain="ozon.ru" _cur_cfg="" _cur_dom=""
-            _cur_info=$(detect_telemt_advanced 2>/dev/null) || _cur_info=""
-            _cur_cfg=${_cur_info%%:*}
-            if [ -n "$_cur_cfg" ] && [ -f "$_cur_cfg" ]; then
-                _cur_dom=$(grep -E '^tls_domain[[:space:]]*=' "$_cur_cfg" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
-                if [[ "$_cur_dom" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
-                    default_sni_domain="$_cur_dom"
-                fi
-            fi
-            while true; do
-                echo -en "  ${BOLD}Введите SNI домен${NC} ${DIM}(по умолчанию: ${default_sni_domain})${NC}: " >&2
-                if { : </dev/tty; } 2>/dev/null; then
-                    read -r DOMAIN </dev/tty || true
-                else
-                    DOMAIN=""
-                fi
-                DOMAIN=$(trim "$DOMAIN")
-                [ -z "$DOMAIN" ] && DOMAIN="$default_sni_domain"
-                if [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
-                    break
-                fi
-                echo -e "  ${RED}[✗]${NC} Неверный домен: ${DOMAIN}. Допустимы буквы, цифры, точка и дефис." >&2
-                DOMAIN=""
-            done
-        fi
-        if [ -z "$PROXY_PORT" ]; then
-            # При обновлении порт берём из текущего конфига: иначе на сервере
-            # с WEB (nginx на 443) переустановка падала на «Порт уже занят».
-            default_proxy_port="" _cur_info="" _cur_port=""
-            _cur_info=$(detect_telemt_advanced 2>/dev/null) || _cur_info=""
-            _cur_port=$(printf '%s\n' "$_cur_info" | cut -d: -f2)
-            if ! [[ "$_cur_port" =~ ^[0-9]+$ ]] && [ -s /opt/mtpr-simple/port ]; then
-                _cur_port=$(head -1 /opt/mtpr-simple/port 2>/dev/null | tr -d '[:space:]')
-            fi
-            if [[ "$_cur_port" =~ ^[0-9]+$ ]] && [ "$_cur_port" -ge 1 ] && [ "$_cur_port" -le 65535 ]; then
-                default_proxy_port="$_cur_port"
-            else
-                default_proxy_port="443"
-            fi
-            while true; do
-                echo -en "  ${BOLD}Введите порт для прокси${NC} ${DIM}(по умолчанию: ${default_proxy_port})${NC}: " >&2
-                if { : </dev/tty; } 2>/dev/null; then
-                    read -r PROXY_PORT </dev/tty || true
-                else
-                    PROXY_PORT=""
-                fi
-                [ -z "$PROXY_PORT" ] && PROXY_PORT="$default_proxy_port"
-                if [[ "$PROXY_PORT" =~ ^[0-9]+$ ]] && [ "$PROXY_PORT" -ge 1 ] && [ "$PROXY_PORT" -le 65535 ]; then
-                    break
-                fi
-                echo -e "  ${RED}[✗]${NC} Неверный порт: ${PROXY_PORT} (нужно 1-65535)." >&2
-                PROXY_PORT=""
-            done
-        fi
-        # Версия Telemt
-        if [[ -n "$FLAG_TELEMT" && -z "$TELEMT_VERSION" ]]; then
-            echo -en "  ${BOLD}Введите версию Telemt${DIM} (Enter - последняя версия)${NC}: " >&2
-            if { : </dev/tty; } 2>/dev/null; then
-                read -r TELEMT_VERSION </dev/tty || true
-            else
-                TELEMT_VERSION=""
-            fi
-            if [ -z "$TELEMT_VERSION" ] || [ "$TELEMT_VERSION" = "последняя" ]; then
-                TELEMT_VERSION=$(get_latest_telemt_version)
-                log_info "Выбран SNI: $DOMAIN"
-                log_info "Выбрана последняя версия: $TELEMT_VERSION"
-            fi
-        fi
-    fi
-
-    # ── Запрос WEB-параметров, если передан флаг -web ──────
+    # WEB-параметры разбираем первыми, чтобы -web-only не спрашивал SNI и порт MTProto
     if [[ -n "$FLAG_WEB" ]]; then
-        # WEB-хост (обязательно)
         if [ -z "$WEB_HOST" ]; then
             echo ""
             echo -e "  ${BOLD}Для WEB-режима необходимо указать домен${NC}"
@@ -1344,33 +1437,104 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
                 exit 1
             fi
         fi
-        # Домен попадает в URL и конфиг nginx — не принимаем мусор
         if ! [[ "$WEB_HOST" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
             log_error "Неверный домен WEB-хоста: $WEB_HOST"
             exit 1
         fi
-        
-        # WEB-пользователь
+
         if [ -z "$WEB_USER" ]; then
-            echo -en "  ${BOLD}Введите имя пользователя для WEB${NC} ${DIM}(по умолчанию: webuser)${NC}: "
             if { : </dev/tty; } 2>/dev/null; then
+                echo -en "  ${BOLD}Введите имя пользователя для WEB${NC} ${DIM}(по умолчанию: webuser)${NC}: "
                 read -r WEB_USER </dev/tty || true
-            else
-                WEB_USER=""
             fi
             [ -z "$WEB_USER" ] && WEB_USER="webuser"
         fi
-        
-        # WEB-секрет
+
         if [ -z "$WEB_SECRET" ]; then
-            echo -en "  ${BOLD}Введите секрет для WEB${NC} ${DIM}(Enter - сгенерировать автоматически)${NC}: "
             if { : </dev/tty; } 2>/dev/null; then
+                echo -en "  ${BOLD}Введите секрет для WEB${NC} ${DIM}(Enter - сгенерировать автоматически)${NC}: "
                 read -r WEB_SECRET </dev/tty || true
-            else
-                WEB_SECRET=""
             fi
-            if [ -z "$WEB_SECRET" ]; then
-                WEB_SECRET=$(generate_secret)
+            [ -z "$WEB_SECRET" ] && WEB_SECRET=$(generate_secret)
+        fi
+    fi
+
+    # Домен и порт (если ставится прокси)
+    if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" ]]; then
+        if [ -n "$FLAG_WEB_ONLY" ]; then
+            [ -z "$DOMAIN" ] && DOMAIN="$WEB_HOST"
+            [ -z "$PROXY_PORT" ] && PROXY_PORT="18080"
+        fi
+        if [ -z "$DOMAIN" ]; then
+            # При обновлении домен берём из текущего конфига: иначе повторная
+            # установка молча переписывала tls_domain на ozon.ru.
+            default_sni_domain="ozon.ru" _cur_cfg="" _cur_dom=""
+            _cur_info=$(detect_telemt_advanced 2>/dev/null) || _cur_info=""
+            _cur_cfg=${_cur_info%%:*}
+            if [ -n "$_cur_cfg" ] && [ -f "$_cur_cfg" ]; then
+                _cur_dom=$(grep -E '^tls_domain[[:space:]]*=' "$_cur_cfg" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
+                if [[ "$_cur_dom" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+                    default_sni_domain="$_cur_dom"
+                fi
+            fi
+            while true; do
+                if { : </dev/tty; } 2>/dev/null; then
+                    echo -en "  ${BOLD}Введите SNI домен${NC} ${DIM}(по умолчанию: ${default_sni_domain})${NC}: " >&2
+                    read -r DOMAIN </dev/tty || true
+                else
+                    DOMAIN=""
+                fi
+                DOMAIN=$(trim "$DOMAIN")
+                [ -z "$DOMAIN" ] && DOMAIN="$default_sni_domain"
+                if [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+                    break
+                fi
+                echo -e "  ${RED}[✗]${NC} Неверный домен: ${DOMAIN}. Допустимы буквы, цифры, точка и дефис." >&2
+                DOMAIN=""
+            done
+        fi
+        if [ -z "$PROXY_PORT" ]; then
+            # В режиме MTProto+WEB порт 443 занимает Nginx, поэтому по умолчанию 9443.
+            default_proxy_port="" _cur_info="" _cur_port=""
+            if [ -n "$FLAG_WEB" ]; then
+                default_proxy_port="9443"
+            else
+                _cur_info=$(detect_telemt_advanced 2>/dev/null) || _cur_info=""
+                _cur_port=$(printf '%s\n' "$_cur_info" | cut -d: -f2)
+                if ! [[ "$_cur_port" =~ ^[0-9]+$ ]] && [ -s /opt/mtpr-simple/port ]; then
+                    _cur_port=$(head -1 /opt/mtpr-simple/port 2>/dev/null | tr -d '[:space:]')
+                fi
+                if [[ "$_cur_port" =~ ^[0-9]+$ ]] && [ "$_cur_port" -ge 1 ] && [ "$_cur_port" -le 65535 ]; then
+                    default_proxy_port="$_cur_port"
+                else
+                    default_proxy_port="443"
+                fi
+            fi
+            while true; do
+                if { : </dev/tty; } 2>/dev/null; then
+                    echo -en "  ${BOLD}Введите порт для прокси${NC} ${DIM}(по умолчанию: ${default_proxy_port})${NC}: " >&2
+                    read -r PROXY_PORT </dev/tty || true
+                else
+                    PROXY_PORT=""
+                fi
+                [ -z "$PROXY_PORT" ] && PROXY_PORT="$default_proxy_port"
+                if [[ "$PROXY_PORT" =~ ^[0-9]+$ ]] && [ "$PROXY_PORT" -ge 1 ] && [ "$PROXY_PORT" -le 65535 ]; then
+                    break
+                fi
+                echo -e "  ${RED}[✗]${NC} Неверный порт: ${PROXY_PORT} (нужно 1-65535)." >&2
+                PROXY_PORT=""
+            done
+        fi
+        # Версия Telemt
+        if [[ -n "$FLAG_TELEMT" && -z "$TELEMT_VERSION" ]]; then
+            if { : </dev/tty; } 2>/dev/null; then
+                echo -en "  ${BOLD}Введите версию Telemt${DIM} (Enter - последняя версия)${NC}: " >&2
+                read -r TELEMT_VERSION </dev/tty || true
+            fi
+            if [ -z "$TELEMT_VERSION" ] || [ "$TELEMT_VERSION" = "последняя" ]; then
+                TELEMT_VERSION=$(get_latest_telemt_version)
+                log_info "Выбран SNI: $DOMAIN"
+                log_info "Выбрана последняя версия: $TELEMT_VERSION"
             fi
         fi
     fi
@@ -1378,7 +1542,13 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
     # Порт фикса
     if [[ -n "$FLAG_FIX" && -z "$FLAG_NO_FIX" ]]; then
         if [ -z "$FIX_PORT" ]; then
-            if [ -n "$PROXY_PORT" ]; then
+            if [ -n "$FLAG_WEB_ONLY" ]; then
+                FIX_PORT="443"
+                log_info "Порт фикса (режим только WEB): $FIX_PORT"
+            elif [ -n "$FLAG_WEB" ] && [ -n "$FLAG_NGINX" ] && [ -n "$PROXY_PORT" ] && [ "$PROXY_PORT" != "443" ]; then
+                FIX_PORT="${PROXY_PORT},443"
+                log_info "Порты фикса (MTProto + WEB): $FIX_PORT"
+            elif [ -n "$PROXY_PORT" ]; then
                 FIX_PORT="$PROXY_PORT"
                 log_info "Порт фикса взят из порта прокси: $FIX_PORT"
             else
@@ -1405,8 +1575,8 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
             echo -e "  ${BOLD}Выберите вариант фикса:${NC}" >&2
             echo -e "  ${DIM}══════════════════════════════════════════════${NC}" >&2
             echo "" >&2
-            echo -e "  ${GREEN}[V4]${NC}  ${BOLD}v4 фикс zapret2 (профиль v6 MEKO)${NC} — ${GREEN}★ рекомендуется, быстрый${NC}" >&2
-            echo -e "${DIM}  Stateless SYN+ACK-only 1-byte seq=S0 (v6) / PAWS 3.5 КБ (v3.1 от @Liafanx) / v3 / v2 / v1${NC}" >&2
+            echo -e "  ${GREEN}[V4]${NC} ${BOLD}v4 фикс zapret2 (v6 MEKO) ★${NC}" >&2
+            echo -e "  ${DIM}SYN+ACK 1-byte seq=S0 (v6) / PAWS 3.5 КБ (v3.1) / v3 / v2 / v1${NC}" >&2
             echo "" >&2
             echo -e "  ${YELLOW}[V3]${NC}  ${BOLD}v3 фикс iptables${NC} (u32) — разделение по байтам из пакета" >&2
             echo -e "${DIM}  Если совпало -> это ios и принимаем пакеты без лимита" >&2
@@ -1439,25 +1609,33 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
 
     # ── 2. Подготовка окружения ──────────────────────────────
 
-    # Всегда скачиваем свежий rules.sh
+    # Всегда берём свежие rules.sh / zapret2 (из MEKO_LOCAL_SRC при локальной проверке, иначе с GitHub)
     mkdir -p "$INSTALL_DIR/data"
-    log_info "Загрузка свежего rules.sh..."
-    if ! curl -fsSL "$BASE_URL/data/rules.sh" -o "$INSTALL_DIR/data/rules.sh"; then
-        log_error "Не удалось загрузить data/rules.sh"
-        exit 1
+    if [ -n "${MEKO_LOCAL_SRC:-}" ] && [ -s "${MEKO_LOCAL_SRC}/data/rules.sh" ]; then
+        cp -f "${MEKO_LOCAL_SRC}/data/rules.sh" "$INSTALL_DIR/data/rules.sh"
+    else
+        log_info "Загрузка свежего rules.sh..."
+        if ! curl -fsSL "$BASE_URL/data/rules.sh" -o "$INSTALL_DIR/data/rules.sh"; then
+            log_error "Не удалось загрузить data/rules.sh"
+            exit 1
+        fi
     fi
     chmod +x "$INSTALL_DIR/data/rules.sh" || true
 
-    # Если тип фикса v4, скачиваем zapret2_fix.sh и zapret2_lua.sh
     if [[ "$FIX_TYPE" == "v4" ]]; then
-        log_info "Загрузка свежего zapret2_fix.sh и zapret2_lua.sh..."
-        if ! curl -fsSL "$BASE_URL/data/zapret2_fix.sh" -o "$INSTALL_DIR/data/zapret2_fix.sh"; then
-            log_error "Не удалось загрузить data/zapret2_fix.sh"
-            exit 1
-        fi
-        if ! curl -fsSL "$BASE_URL/data/zapret2_lua.sh" -o "$INSTALL_DIR/data/zapret2_lua.sh"; then
-            log_error "Не удалось загрузить data/zapret2_lua.sh"
-            exit 1
+        if [ -n "${MEKO_LOCAL_SRC:-}" ] && [ -s "${MEKO_LOCAL_SRC}/data/zapret2_fix.sh" ] && [ -s "${MEKO_LOCAL_SRC}/data/zapret2_lua.sh" ]; then
+            cp -f "${MEKO_LOCAL_SRC}/data/zapret2_fix.sh" "$INSTALL_DIR/data/zapret2_fix.sh"
+            cp -f "${MEKO_LOCAL_SRC}/data/zapret2_lua.sh" "$INSTALL_DIR/data/zapret2_lua.sh"
+        else
+            log_info "Загрузка свежего zapret2_fix.sh и zapret2_lua.sh..."
+            if ! curl -fsSL "$BASE_URL/data/zapret2_fix.sh" -o "$INSTALL_DIR/data/zapret2_fix.sh"; then
+                log_error "Не удалось загрузить data/zapret2_fix.sh"
+                exit 1
+            fi
+            if ! curl -fsSL "$BASE_URL/data/zapret2_lua.sh" -o "$INSTALL_DIR/data/zapret2_lua.sh"; then
+                log_error "Не удалось загрузить data/zapret2_lua.sh"
+                exit 1
+            fi
         fi
         chmod +x "$INSTALL_DIR/data/zapret2_fix.sh" "$INSTALL_DIR/data/zapret2_lua.sh" || true
     fi
@@ -1491,6 +1669,13 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
             log_error "Не удалось установить Telemt"
             exit 1
         fi
+
+        # Upstream-установщик всегда создаёт службу на /etc/telemt/telemt.toml;
+        # фиксируем этот путь, чтобы не перезаписать чужой старый конфиг из config_path.
+        if [ -f /etc/telemt/telemt.toml ]; then
+            mkdir -p "$INSTALL_DIR"
+            printf '%s\n' "/etc/telemt/telemt.toml" > "$CONFIG_PATH_FILE"
+        fi
         
         # Если передан флаг -web, настраиваем WEB-конфиг
         if [[ -n "$FLAG_WEB" ]]; then
@@ -1504,12 +1689,25 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
             fi
             log_info "Внешний IP: $web_ip"
             
-            # Настраиваем WEB-конфиг
-            if setup_web_config "$WEB_USER" "$WEB_SECRET" "$WEB_HOST" "$web_ip"; then
+            # Настраиваем WEB-конфиг (only или MTProto+WEB на нужном порту)
+            _web_mt_port="${PROXY_PORT:-9443}"
+            _web_mt_sni="${DOMAIN:-$WEB_HOST}"
+            if [ -n "$FLAG_WEB_ONLY" ]; then
+                _web_mt_port="none"
+                _web_mt_sni="$WEB_HOST"
+            fi
+            if setup_web_config "$WEB_USER" "$WEB_SECRET" "$WEB_HOST" "$web_ip" "$_web_mt_port" "$_web_mt_sni"; then
                 log_success "WEB-конфиг успешно настроен"
             else
                 log_error "Ошибка настройки WEB-конфига"
                 exit 1
+            fi
+
+            # Перезапускаем Telemt ДО настройки Nginx: освобождает 443 и поднимает 127.0.0.1:18080
+            if systemctl restart telemt 2>/dev/null; then
+                log_success "Telemt перезапущен для применения WEB-конфига"
+            else
+                log_warning "Не удалось перезапустить telemt (возможно, он не установлен как служба)"
             fi
             
             # Если передан флаг -nginx, устанавливаем и настраиваем Nginx
@@ -1548,24 +1746,26 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
             if [ -n "$PUBLIC_HOST" ]; then
                 add_public_host_to_config "$PUBLIC_HOST"
             fi
+
+            # Единый перезапуск telemt после всех изменений
+            if systemctl restart telemt 2>/dev/null; then
+                log_success "Telemt перезапущен для применения всех изменений"
+            else
+                log_warning "Не удалось перезапустить telemt (возможно, он не установлен как служба)"
+            fi
         fi
         
-        # Единый перезапуск telemt после всех изменений
-        if systemctl restart telemt 2>/dev/null; then
-            log_success "Telemt перезапущен для применения всех изменений"
-        else
-            log_warning "Не удалось перезапустить telemt (возможно, он не установлен как служба)"
-        fi
-        
-        # ── Вывод ссылки на прокси ────────────────────────────
-        echo "" >&2
-        log_info "Ссылка для подключения к прокси:"
-        echo "" >&2
-        links=$(generate_proxy_links) || links=""
-        if [ -n "$links" ]; then
-            echo -e "$links" >&2
-        else
-            echo -e "  ${YELLOW}[!]${NC} Не удалось сгенерировать ссылку. Проверьте конфиг." >&2
+        # ── Вывод ссылки на MTProto-прокси (если не web-only) ─
+        if [ -z "$FLAG_WEB_ONLY" ]; then
+            echo "" >&2
+            log_info "Ссылка для подключения к MTProto-прокси:"
+            echo "" >&2
+            links=$(generate_proxy_links) || links=""
+            if [ -n "$links" ]; then
+                echo -e "$links" >&2
+            else
+                echo -e "  ${YELLOW}[!]${NC} Не удалось сгенерировать ссылку. Проверьте конфиг." >&2
+            fi
         fi
         
         # ── Вывод WEB-ссылки (ИСПРАВЛЕНО: убраны local) ───────
@@ -1663,11 +1863,14 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
     # вызывают в &&-цепочке, и ожидание ввода на /dev/tty заблокировало бы её.
     echo "" >&2
     log_info "Установка менеджера MEKO (лаунчер mekopr/meko + меню)..."
-    if ! ensure_file "install_main.sh"; then
+    _inst_main="$INSTALL_DIR/install_main.sh"
+    if [ -n "${MEKO_LOCAL_SRC:-}" ] && [ -s "${MEKO_LOCAL_SRC}/install_main.sh" ]; then
+        _inst_main="${MEKO_LOCAL_SRC}/install_main.sh"
+    elif ! ensure_file "install_main.sh"; then
         log_error "Не удалось загрузить install_main.sh — менеджер MEKO не установлен"
         exit 1
     fi
-    if ! MEKOPR_NO_MENU=1 bash "$INSTALL_DIR/install_main.sh"; then
+    if ! MEKOPR_NO_MENU=1 bash "$_inst_main"; then
         log_error "Не удалось установить менеджер MEKO"
         exit 1
     fi

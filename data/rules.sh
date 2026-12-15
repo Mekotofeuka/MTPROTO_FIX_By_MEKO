@@ -2,15 +2,15 @@
 # data/rules.sh – все функции и наборы для работы с SYN FIX (iptables/nftables)
 
 # ── Цвета ─────────────────────────────────────────────────────
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[0;33m'
-BLUE='\033[0;34m'
-CYAN='\033[0;36m'
-GRAY='\033[0;90m'
-BOLD='\033[1m'
-DIM='\033[2m'
-NC='\033[0m'
+if [ -z "${_MEKO_COMMON_LOADED:-}" ]; then
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+        RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'
+        BLUE='\033[0;34m'; CYAN='\033[0;36m'; GRAY='\033[0;90m'
+        BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
+    else
+        RED=''; GREEN=''; YELLOW=''; BLUE=''; CYAN=''; GRAY=''; BOLD=''; DIM=''; NC=''
+    fi
+fi
 
 # ── Логирование ─────────────────────────────────────────────
 log_info() { echo -e "  ${BLUE}[i]${NC} $1"; }
@@ -646,26 +646,34 @@ remove_geoip_bypass() {
 
 
 geoip_menu() {
+    local geoip_choice="" _ghdr="" _gst=""
     while true; do
-        clear 2>/dev/null || true
-        echo ""
-        echo -e "  ${BOLD}GEOIP-обход SYN-лимита${NC} ${DIM}(IP вне РФ не проходят через SYN-лимит)${NC}"
-        echo -e "  ${DIM}═══════════════════════════════════════════════════════════${NC}"
-        echo ""
-        # ── Статус выводится шапкой прямо в меню (без отдельной кнопки) ──
-        geoip_status
-        echo ""
-        echo -e "  ${CYAN}[1]${NC}  ${BOLD}Установить${NC}"
-        echo -e "  ${CYAN}[2]${NC}  ${BOLD}Удалить${NC}"
-        echo -e "  ${CYAN}[0]${NC}  ${BOLD}Назад${NC}"
-        echo ""
-        echo -en "  ${BOLD}Выбор:${NC} "
-        { read -r geoip_choice </dev/tty; } 2>/dev/null || return 1
+        _gst=$(geoip_status)
+        if declare -f meko_menu >/dev/null 2>&1; then
+            _ghdr=$(meko_header "GEOIP-обход SYN-лимита" "IP вне РФ без SYN-лимита")
+            [ -n "$_gst" ] && _ghdr+=$'\n'"$_gst"
+            meko_menu geoip_choice "$_ghdr" "назад" "" \
+                "1|Установить|Включить обход и обновление базы|green" \
+                "2|Удалить|Убрать правила и cron-задачу|red" \
+                "0|Назад|Вернуться назад|dim" || return 0
+        else
+            clear 2>/dev/null || true
+            echo ""
+            echo -e "  ${BOLD}GEOIP-обход SYN-лимита${NC}"
+            echo -e "  ${DIM}────────────────────────────────────${NC}"
+            printf '%s\n\n' "$_gst"
+            echo -e "  ${CYAN}[1]${NC} Установить"
+            echo -e "  ${CYAN}[2]${NC} Удалить"
+            echo -e "  ${DIM}[0] Назад${NC}"
+            echo ""
+            echo -en "  ${BOLD}Выбор:${NC} "
+            { read -r geoip_choice </dev/tty; } 2>/dev/null || return 1
+        fi
         case "$geoip_choice" in
             1) install_geoip_bypass; pause_key ;;
             2) remove_geoip_bypass; pause_key ;;
-            0) return 0 ;;
-            "") echo; return 0 ;;
+            ""|__REFRESH__) continue ;;
+            0|__BACK__|q|Q) return 0 ;;
             *) echo "  Неверный выбор"; sleep 0.3 ;;
         esac
     done
@@ -811,47 +819,48 @@ install_syn_fix() {
         fi
     else
         while true; do
-        clear 2>/dev/null || true
-        echo ""
-        echo -e "  ${BOLD}Выберите вариант правил ниже"
-        echo -e "  ${DIM}══════════════════════════════════════════════"
-        echo ""
-        echo -e "  ${GREEN}[1]${NC}  ${BOLD}V4 фикс zapret2 (профиль v6 MEKO)${NC} — ${GREEN}${BOLD}★ Рекомендуется, быстрый${NC}"
-        echo -e "${DIM}  Stateless SYN+ACK-only 1-byte seq=S0 (v6) / PAWS 3.5 КБ (v3.1 от @Liafanx) / v3 / v2 / v1${NC}"
-        echo -e ""
-        echo -e "  ${YELLOW}[2]${NC}  ${BOLD}V3 фикс iptables${NC} (Разделение устройств по байтам из пакета) - ${BOLD}(Универсальный, частично устарел)${NC}"
-        echo -e "${DIM}  Если совпали байты -> это ios и принимаем пакеты без лимита"
-        echo -e "${DIM}  Если не совпали байты -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
-        echo ""
-        echo ""
-        echo -e "  ${BOLD}Устаревшие версии${NC}"
-        echo -e "  ${DIM}══════════════════════════════════════════════"
-        echo -e "  ${RED}[3]${NC}  ${BOLD}v2 фикс iptables${NC} (Разделение устройств определяя их TTL+Length)"
-        echo -e "${DIM}  Если TTL <65 и length 64 -> это ios и принимаем пакеты без лимита"
-        echo -e "${DIM}  Иначе -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
-        echo -e "  ${RED}[4]${NC}  ${BOLD}v3 фикс nftables${NC} - (Совместим с Docker)"
-        echo -e "${DIM}  Если совпали байты -> это ios и принимаем пакеты без лимита"
-        echo -e "${DIM}  Если не совпали байты -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
-        echo -e "  ${RED}[5]${NC}  ${BOLD}v2 фикс nftables${NC}${BOLD}${NC}${BOLD} (Совместим с Docker)"
-        echo -e "${DIM}  Если TTL <65 и length 64 -> это ios и принимаем пакеты без лимита"
-        echo -e "${DIM}  Иначе -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
-        echo ""
-        echo -e "  ${CYAN}[B]${NC}  ${BOLD}Бэкап и восстановление правил/фикса${NC} ${DIM}(backup_panel.sh --scope fix)${NC}"
-        echo -e "  ${CYAN}[0]${NC}  ${BOLD}Назад/Выход${NC} ${DIM}(ничего не устанавливать)${NC}"
-        echo ""
-        if { : </dev/tty; } 2>/dev/null; then
-            echo -en "  ${NC}${BOLD}Ввод (По умолчанию - ${GREEN}${BOLD}1 или enter${NC}${BOLD}):${NC} "
-            read -r fix_choice </dev/tty
+        if declare -f meko_menu >/dev/null 2>&1; then
+            local _rhdr
+            _rhdr=$(meko_header "Выбор варианта фикса")
+            meko_menu fix_choice "$_rhdr" "назад" "" \
+                "1|V4 Zapret2 (v6 MEKO) ★|v6 seq=S0 (0% CPU) / v3.1 / v3 / v2 / v1|green" \
+                "2|V3 iptables (u32)|Разделение iOS по байтам + SYN 1/1.1с|yellow" \
+                "---Устаревшие версии" \
+                "3|v2 iptables (TTL+Len)|Разделение iOS по TTL+Length|dim" \
+                "4|v3 nftables (Docker)|Разделение по байтам через nftables|dim" \
+                "5|v2 nftables (Docker)|TTL+Length через nftables|dim" \
+                "B|Бэкап правил и фикса|Сохранить или восстановить правила|" \
+                "0|Назад|Ничего не устанавливать|dim" || return 0
         else
-            echo -en "  ${NC}${BOLD}Ввод (${GREEN}${BOLD}По умолчанию - 1(Enter)${NC}${BOLD}):${NC} "
-            { read -r fix_choice; } 2>/dev/null || true
+            clear 2>/dev/null || true
+            echo ""
+            echo -e "  ${BOLD}Выберите вариант правил${NC}"
+            echo -e "  ${DIM}────────────────────────────────────${NC}"
+            echo -e "  ${GREEN}[1]${NC} ${BOLD}V4 Zapret2 (v6 MEKO) ★${NC}"
+            echo -e "  ${YELLOW}[2]${NC} ${BOLD}V3 iptables (u32)${NC}"
+            echo -e "  ${DIM}[3] v2 iptables (TTL+Len)${NC}"
+            echo -e "  ${DIM}[4] v3 nftables (Docker)${NC}"
+            echo -e "  ${DIM}[5] v2 nftables (Docker)${NC}"
+            echo -e "  ${CYAN}[B]${NC} Бэкап правил и фикса"
+            echo -e "  ${DIM}[0] Назад${NC}"
+            echo ""
+            if { : </dev/tty; } 2>/dev/null; then
+                echo -en "  ${BOLD}Выбор [${GREEN}1${NC}${BOLD}]:${NC} "
+                read -r fix_choice </dev/tty
+            else
+                echo -en "  ${BOLD}Выбор [${GREEN}1${NC}${BOLD}]:${NC} "
+                { read -r fix_choice; } 2>/dev/null || true
+            fi
         fi
 
         case "$fix_choice" in
-            0|q|Q)
+            0|__BACK__|q|Q)
                 echo ""
                 log_info "Выход без установки SYN FIX"
                 return 0
+                ;;
+            __REFRESH__)
+                continue
                 ;;
             B|b|Б|б)
                 echo ""

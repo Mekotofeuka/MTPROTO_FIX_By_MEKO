@@ -10,6 +10,8 @@ main.sh|Главное меню лаунчера
 
 proxys/proxymenu.sh|Меню выбора прокси
 
+data/common.sh|Единое ядро (UI, автодетект прокси, загрузка архивом)
+
 data/rules.sh|Основной набор правил
 
 data/zapret2_fix.sh|Меню и настройки zapret2

@@ -30,16 +30,20 @@ fetch_and_run() {
     return $rc
 }
 
-# ── Цвета ─────────────────────────────────────────────────────
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[0;33m'
-BLUE='\033[0;34m'
-CYAN='\033[0;36m'
-GRAY='\033[0;90m'
-BOLD='\033[1m'
-DIM='\033[2m'
-NC='\033[0m'
+# ── Общее ядро TUI и цветов ───────────────────────────────────
+_TELEMT_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+if [ -r "/opt/mtpr-simple/data/common.sh" ]; then
+    # shellcheck source=/dev/null
+    . "/opt/mtpr-simple/data/common.sh"
+elif [ -r "${_TELEMT_SELF_DIR}/../data/common.sh" ]; then
+    # shellcheck source=/dev/null
+    . "${_TELEMT_SELF_DIR}/../data/common.sh"
+elif [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+    RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'; BLUE='\033[0;34m'
+    CYAN='\033[0;36m'; GRAY='\033[0;90m'; BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
+else
+    RED=''; GREEN=''; YELLOW=''; BLUE=''; CYAN=''; GRAY=''; BOLD=''; DIM=''; NC=''
+fi
 
 # pause_key [подсказка] — ждём клавишу, только если есть терминал
 pause_key() {
@@ -211,20 +215,20 @@ detect_telemt_advanced() {
     # 4. Получаем параметры из конфига
     if [ -n "$DETECTED_CONFIG_PATH" ] && [ -f "$DETECTED_CONFIG_PATH" ]; then
         DETECTED_PORT=$(_toml_get_value "port" "$DETECTED_CONFIG_PATH")
-        DETECTED_IP=$(grep -E '^ip[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
-        DETECTED_PUBLIC_HOST=$(grep -E '^public_host[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
-        DETECTED_TLS_DOMAIN=$(grep -E '^tls_domain[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
+        DETECTED_IP=$(grep -E '^ip[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
+        DETECTED_PUBLIC_HOST=$(grep -E '^public_host[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
+        DETECTED_TLS_DOMAIN=$(grep -E '^tls_domain[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
         
         # Ищем секрет - сначала в секции [access.users], потом во всем файле
-        DETECTED_SECRET=$(sed -n '/^\[access\.users\]/,/^\[/p' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -E '=' | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
+        DETECTED_SECRET=$(sed -n '/^\[access\.users\]/,/^\[/p' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -E '=' | grep -v '^[[:space:]]*#' | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
         if [ -z "$DETECTED_SECRET" ]; then
-            DETECTED_SECRET=$(grep -E '^[[:space:]]*[^#]*[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
+            DETECTED_SECRET=$(grep -E '^[[:space:]]*[^#]*[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^[[:space:]]*#' | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
         fi
         
         # Проверяем режимы
-        DETECTED_CLASSIC=$(grep -E '^classic[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
-        DETECTED_SECURE=$(grep -E '^secure[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
-        DETECTED_TLS=$(grep -E '^tls[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | tr -d ' "')
+        DETECTED_CLASSIC=$(grep -E '^classic[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
+        DETECTED_SECURE=$(grep -E '^secure[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
+        DETECTED_TLS=$(grep -E '^tls[[:space:]]*=' "$DETECTED_CONFIG_PATH" 2>/dev/null | grep -v '^#' | head -1 | awk -F'=' '{print $2}' | sed 's/#.*//' | tr -d ' "')
     fi
     
     echo "$DETECTED_CONFIG_PATH:$DETECTED_PORT:$DETECTED_IP:$DETECTED_PUBLIC_HOST:$DETECTED_CLASSIC:$DETECTED_SECURE:$DETECTED_TLS:$DETECTED_TLS_DOMAIN:$DETECTED_SECRET"
@@ -249,9 +253,9 @@ get_users_list() {
     fi
     
     # Получаем все строки из секции [access.users]
-    sed -n '/^\[access\.users\]/,/^\[/p' "$config_path" 2>/dev/null | grep -E '=' | grep -v '^#' | while IFS='=' read -r name secret; do
+    sed -n '/^\[access\.users\]/,/^\[/p' "$config_path" 2>/dev/null | grep -E '=' | grep -v '^[[:space:]]*#' | while IFS='=' read -r name secret; do
         name=$(tr -d ' "' <<<"$name")
-        secret=$(tr -d ' "' <<<"$secret")
+        secret=$(sed 's/#.*//' <<<"$secret" | tr -d ' "')
         if [ -n "$name" ] && [ -n "$secret" ]; then
             echo "$name:$secret"
         fi
@@ -2089,27 +2093,34 @@ _web_install_nginx() {
 
     _web_ensure_decoy
 
-    echo -e "  ${DIM}Получение SSL-сертификата для ${web_host}...${NC}"
-    sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1 || true
-    sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1 || true
     local cert_ok=false
-    # certbot --nginx поднимает свой мастер nginx, если служба не запущена,
-    # и потом этот процесс держит 443. Чужой (не systemd) nginx — только
-    # standalone-режим; systemd-службу после получения серта перезапустим сами.
-    if [ "$nginx_was_active" = true ]; then
-        if certbot --nginx -d "$web_host" --non-interactive --agree-tos --email "admin@$web_host" >"$_cert_log" 2>&1; then
-            cert_ok=true
+    local cert_full="/etc/letsencrypt/live/$web_host/fullchain.pem"
+    local cert_key="/etc/letsencrypt/live/$web_host/privkey.pem"
+    if [ -s "$cert_full" ] && [ -s "$cert_key" ] && openssl x509 -checkend 604800 -noout -in "$cert_full" >/dev/null 2>&1; then
+        echo -e "  ${DIM}Действующий SSL-сертификат для ${web_host} уже есть — используем его${NC}"
+        cert_ok=true
+    else
+        echo -e "  ${DIM}Получение SSL-сертификата для ${web_host}...${NC}"
+        sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1 || true
+        sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1 || true
+        # certbot --nginx поднимает свой мастер nginx, если служба не запущена,
+        # и потом этот процесс держит 443. Чужой (не systemd) nginx — только
+        # standalone-режим; systemd-службу после получения серта перезапустим сами.
+        if [ "$nginx_was_active" = true ]; then
+            if certbot --nginx -d "$web_host" --non-interactive --agree-tos --email "admin@$web_host" >"$_cert_log" 2>&1; then
+                cert_ok=true
+            fi
         fi
-    fi
-    if [ "$cert_ok" != true ]; then
-        systemctl stop nginx >/dev/null 2>&1 || true
-        _web_stop_stray_nginx
-        if certbot certonly --standalone -d "$web_host" --non-interactive --agree-tos --email "admin@$web_host" >"$_cert_log" 2>&1; then
-            cert_ok=true
+        if [ "$cert_ok" != true ]; then
+            systemctl stop nginx >/dev/null 2>&1 || true
+            _web_stop_stray_nginx
+            if certbot certonly --standalone -d "$web_host" --non-interactive --agree-tos --email "admin@$web_host" >"$_cert_log" 2>&1; then
+                cert_ok=true
+            fi
         fi
+        sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1 || true
+        sysctl -w net.ipv6.conf.default.disable_ipv6=0 >/dev/null 2>&1 || true
     fi
-    sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1 || true
-    sysctl -w net.ipv6.conf.default.disable_ipv6=0 >/dev/null 2>&1 || true
 
     if [ "$cert_ok" != true ]; then
         echo -e "  ${RED}[x]${NC} Не удалось получить SSL-сертификат для $web_host"
@@ -2187,38 +2198,46 @@ EOF
 
 # ── WEB-прокси: меню (установка, путь, отчёты, ссылка) ────────
 web_proxy_menu() {
-    local cfg=""
+    local cfg="" wchoice="" wlast="" whdr="" wst=""
     while true; do
         cfg=$(get_config_path)
-        clear 2>/dev/null || true
-        echo ""
-        echo -e "  ${BOLD}WEB-прокси Telemt${NC}"
-        echo -e "  ${DIM}===========================${NC}"
         if [ -z "$cfg" ] || [ ! -f "$cfg" ]; then
             echo -e "  ${RED}[x]${NC} Конфиг telemt не найден — сначала установите Telemt"
             pause_key "Нажмите любую клавишу для возврата"
             return 1
         fi
-        _web_print_status "$cfg"
-        echo ""
-        echo -e "  ${CYAN}[1]${NC}  ${BOLD}Установить/переустановить WEB-прокси (nginx + конфиг)${NC}"
-        echo -e "  ${CYAN}[p]${NC}  ${BOLD}Путь в адресе (например app/sync)${NC}"
-        echo -e "  ${CYAN}[r]${NC}  ${BOLD}Диагностика bridge (логи в конфиге)${NC}"
-        echo -e "  ${CYAN}[s]${NC}  ${BOLD}Ссылка для Telegram (tg://webproxy)${NC}"
-        echo ""
-        echo -e "  ${RED}[0]${NC}  ${BOLD}Назад${NC}"
-        echo ""
-        echo -en "  ${BOLD}Выбор:${NC} "
-        local wchoice=""
-        { read -r wchoice </dev/tty; } 2>/dev/null || { echo; return 1; }
+        wst=$(_web_print_status "$cfg")
+        if declare -f meko_menu >/dev/null 2>&1; then
+            whdr=$(meko_header "WEB-прокси Telemt")
+            [ -n "$wst" ] && whdr+=$'\n'"$wst"
+            meko_menu wchoice "$whdr" "назад" "$wlast" \
+                "1|Установить WEB-прокси|Настроить Nginx + SSL + конфиг Telemt|green" \
+                "2|Путь в адресе|Например app/sync (telemt 3.5.8+)|" \
+                "3|Диагностика bridge|Отчёты и логи в конфиге|" \
+                "4|Ссылка для Telegram|Показать tg://webproxy|" \
+                "0|Назад|Вернуться в меню Telemt|dim" || return 0
+        else
+            clear 2>/dev/null || true
+            echo ""
+            echo -e "  ${BOLD}WEB-прокси Telemt${NC}"
+            echo -e "  ${DIM}────────────────────────────────────${NC}"
+            printf '%s\n\n' "$wst"
+            echo -e "  ${CYAN}[1]${NC} Установить WEB-прокси"
+            echo -e "  ${CYAN}[2]${NC} Путь в адресе"
+            echo -e "  ${CYAN}[3]${NC} Диагностика bridge"
+            echo -e "  ${CYAN}[4]${NC} Ссылка для Telegram"
+            echo -e "  ${DIM}[0] Назад${NC}"
+            echo ""
+            echo -en "  ${BOLD}Выбор:${NC} "
+            { read -r wchoice </dev/tty; } 2>/dev/null || { echo; return 1; }
+        fi
         case "$wchoice" in
-            # Пауза обязательна: следующий круг цикла делает clear и стирает
-            # вывод пункта — ссылка и подтверждение исчезают до прочтения.
-            1) _web_proxy_install || true; pause_key "Нажмите любую клавишу для возврата" ;;
-            p|P) _web_path_menu "$cfg" || true; pause_key "Нажмите любую клавишу для возврата" ;;
-            r|R) _web_reports_menu "$cfg" || true; pause_key "Нажмите любую клавишу для возврата" ;;
-            s|S) _web_show_link "$cfg" || true; pause_key "Нажмите любую клавишу для возврата" ;;
-            0 | "") return 0 ;;
+            1) wlast=1; _web_proxy_install || true; pause_key "Нажмите любую клавишу для возврата" ;;
+            2|p|P) wlast=2; _web_path_menu "$cfg" || true; pause_key "Нажмите любую клавишу для возврата" ;;
+            3|r|R) wlast=3; _web_reports_menu "$cfg" || true; pause_key "Нажмите любую клавишу для возврата" ;;
+            4|s|S) wlast=4; _web_show_link "$cfg" || true; pause_key "Нажмите любую клавишу для возврата" ;;
+            ""|__REFRESH__) continue ;;
+            0|__BACK__|q|Q) return 0 ;;
             *) echo "  Неверный выбор"; sleep 0.1 ;;
         esac
     done
@@ -2235,6 +2254,15 @@ _web_proxy_install() {
 
     echo ""
     echo -e "  ${BOLD}Установка WEB-прокси Telemt${NC}"
+    echo ""
+
+    echo -e "  ${BOLD}Режим WEB-прокси:${NC}"
+    echo -e "  ${CYAN}[1]${NC}  MTProto + WEB вместе ${DIM}(MTProto на :9443 + WEB через Nginx на :443)${NC}"
+    echo -e "  ${CYAN}[2]${NC}  Только WEB-прокси    ${DIM}(только :443 через Nginx, без публичного MTProto-порта)${NC}"
+    echo -en "  ${BOLD}Выбор [1]:${NC} "
+    local web_mode_ch="" web_only=false
+    { read -r web_mode_ch </dev/tty; } 2>/dev/null || true
+    [ "$web_mode_ch" = "2" ] && web_only=true
     echo ""
 
     echo -en "  ${BOLD}Домен (A-запись должна указывать на этот сервер):${NC} "
@@ -2319,6 +2347,17 @@ _web_proxy_install() {
         return 1
     fi
     rm -f "$tpl"
+    if [ "$web_only" = true ]; then
+        content=$(printf '%s\n' "$content" | awk '
+            /^# ========== MTProto ==========/ { skip=1; next }
+            /^# ========== WEB ==========/ { skip=0 }
+            skip { next }
+            /^[[:space:]]*port[[:space:]]*=[[:space:]]*9443/ { print "port = 18080"; next }
+            /^[[:space:]]*classic[[:space:]]*=[[:space:]]*true/ { print "classic = false"; next }
+            /^[[:space:]]*tls[[:space:]]*=[[:space:]]*true/ { print "tls = false"; next }
+            { print }
+        ')
+    fi
     printf '%s\n' "$content" > "$cfg"
 
     # decoy-каталог из [web.vhosts.decoy] должен существовать и быть
@@ -2942,137 +2981,116 @@ engine_menu() {
 
 # ── Главное меню ─────────────────────────────────────────────
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ $# -eq 0 ]; then
+_t_last=""
 while true; do
-    clear 2>/dev/null || true
-    echo ""
-    echo -e "  ${BOLD}Telemt меню v0.80${NC}"
-    echo -e "  ${DIM}===========================${NC}"
-    
-    # Показываем информацию о Telemt, если установлен
-    if is_telemt_installed; then
-        echo ""
-        echo -e "  ${NC}${BOLD}Telemt:${NC}${GREEN} установлен${NC}"
-        
-        # Версия
-        version=$(get_telemt_version)
-        if [ -n "$version" ]; then
-            echo -e "  ${NC}${BOLD}Версия:${NC} ${GREEN}${version}${NC}"
-        fi
-        
-        # Порт(ы)
-        ports=$(get_telemt_ports)
-        if [ -n "$ports" ]; then
-            port_count=$(wc -l <<<"$ports")
-            if [ "$port_count" -eq 1 ]; then
-                echo -e "  ${BOLD}Порт:${NC} ${CYAN}${ports}${NC}"
-            else
-                echo -e "  ${BOLD}Порты:${NC} ${CYAN}${ports//$'\n'/, }${NC}"
-            fi
-        fi
-        
-        # Онлайн
-        online=$(get_telemt_online)
-        if [[ "$online" =~ ^[0-9]+$ ]]; then
-            echo -e "  ${NC}${BOLD}Подключено к прокси:${NC} ${CYAN}${BOLD}${online}${NC}${BOLD} человек"
-        else
-            echo -e "  ${NC}${BOLD}Подключено к прокси:${NC} ${CYAN}${BOLD}н/д${NC}${BOLD} (API Telemt не ответил)"
-        fi
-        
-        # ── СТАТУС MSS (как в main.sh) ──────────────────────
-        config_path=$(get_config_path)
-        if [ -f "$config_path" ]; then
-            _mss_enabled=$(is_mss_enabled_for_config "$config_path" && echo "включен" || echo "отключен")
-            _mss_bulk_enabled=$(is_mss_bulk_enabled_for_config "$config_path" && echo "включен" || echo "отключен")
-            _synlimit_enabled=$(is_synlimit_enabled_for_config "$config_path" && echo "включен" || echo "отключен")
-            
-            mss_color="${GREEN}"
-            mss_bulk_color="${GREEN}"
-            synlimit_color="${GREEN}"
-            
-            [ "$_mss_enabled" = "включен" ] && mss_color="${RED}"
-            [ "$_mss_bulk_enabled" = "включен" ] && mss_bulk_color="${RED}"
-            [ "$_synlimit_enabled" = "включен" ] && synlimit_color="${RED}"
-            
-            echo -e "  ${BOLD}Встроенный MSS:${NC} ${mss_color}${_mss_enabled}${NC}  |  ${BOLD}MSS_BULK:${NC} ${mss_bulk_color}${_mss_bulk_enabled}${NC}  |  ${BOLD}Synlimit:${NC} ${synlimit_color}${_synlimit_enabled}${NC}"
-        fi
-        
-        echo ""
-    fi
-    
-    echo -e "  ${CYAN}[1]${NC}  ${BOLD}Установить/обновить/откатить Telemt${NC}"
-    echo -e "  ${CYAN}[2]${NC}  ${BOLD}Установить Telemt в Docker${NC}"
-    echo -e "  ${CYAN}[3]${NC}  ${BOLD}Открыть конфиг Telemt${NC}"
-    echo -e "  ${CYAN}[4]${NC}  ${BOLD}Перезапустить Telemt${NC}"
-    echo -e "  ${CYAN}[5]${NC}  ${BOLD}Указать путь к конфигу Telemt${NC}"
-    echo -e "  ${CYAN}[6]${NC}  ${BOLD}Посмотреть логи Telemt${NC}"
-    echo -e "  ${CYAN}[7]${NC}  ${BOLD}Ссылка MTProto для пользователя${NC}"
-    
-    # ── Динамическое отображение статуса MSS в меню ──────
     config_path=$(get_config_path)
+    _mss_lbl="Управление MSS в конфиге"
+    _mss_hint="client_mss, mss_bulk и synlimit"
+    _mss_col=""
     if [ -f "$config_path" ]; then
         if are_bad_options_enabled_for_config "$config_path"; then
-            echo -e "  ${CYAN}[8]${NC}  ${GREEN}${BOLD}Отключить mss, mss_bulk и synlimit в конфиге telemt${NC}"
+            _mss_lbl="Отключить MSS и Synlimit"
+            _mss_hint="Рекомендуется отключить при использовании фикса"
+            _mss_col="green"
         else
-            echo -e "  ${CYAN}[8]${NC}  ${BOLD}Включить mss и mss_bulk в конфиге telemt${RED} (не рекомендуется)${NC}"
+            _mss_lbl="Включить MSS в конфиге"
+            _mss_hint="Не рекомендуется вместе с фиксом MEKO v6"
         fi
-    else
-        echo -e "  ${CYAN}[8]${NC}  ${BOLD}Управление MSS в конфиге${NC} ${DIM}(client_mss, mss_bulk, synlimit)${NC}"
     fi
-    
-    echo -e "  ${RED}[9]${NC}  ${BOLD}Удалить Telemt обычный/Telemt в докере${NC}"
-    echo ""
-    echo -e "  ${CYAN}[a]${NC}  ${BOLD}Открыть меню панели Telemt${NC}"
-    echo -e "  ${CYAN}[u]${NC}  ${BOLD}Добавить пользователя(ей)${NC}"
-    echo -e "  ${CYAN}[w]${NC}  ${BOLD}WEB-прокси: установка, ссылка, отчёты${NC}"
-    echo -e "  ${CYAN}[b]${NC}  ${BOLD}Бэкап и восстановление Telemt${NC}"
-    echo -e "  ${CYAN}[e]${NC}  ${BOLD}Движок Telemt (кастомная сборка из архива)${NC}"
-    echo ""
-    echo -e "  ${RED}${BOLD}[0]${NC}  ${BOLD}Назад в прокси меню${NC}"
-    echo ""
-    
-    if ! is_telemt_installed; then
-        echo -e "  ${YELLOW}Telemt не установлен${NC}"
-        echo ""
+
+    _thdr=""
+    if declare -f meko_menu >/dev/null 2>&1; then
+        _tcols=$(meko_term_cols)
+        _tmax=$(( _tcols - 12 )); [ "$_tmax" -lt 18 ] && _tmax=18
+        _thdr=$(meko_header "Telemt v2.3")
+        if is_telemt_installed; then
+            version=$(get_telemt_version)
+            ports=$(get_telemt_ports)
+            online=$(get_telemt_online)
+            _thdr+=$'\n'"  ${BOLD}Статус:${NC}  ${GREEN}установлен${NC}${version:+ · v${version}}"
+            if [ -n "$ports" ]; then
+                _pstr="${ports//$'\n'/, }"
+                _thdr+=$'\n'"  ${BOLD}Порт:${NC}    ${CYAN}$(_meko_clip "$_pstr" "$_tmax")${NC}"
+            fi
+            if [[ "$online" =~ ^[0-9]+$ ]]; then
+                _thdr+=$'\n'"  ${BOLD}Онлайн:${NC}  ${CYAN}${online}${NC} чел."
+            else
+                _thdr+=$'\n'"  ${BOLD}Онлайн:${NC}  ${DIM}н/д (API молчит)${NC}"
+            fi
+            if [ -f "$config_path" ]; then
+                _bad=()
+                is_mss_enabled_for_config "$config_path" && _bad+=("MSS")
+                is_mss_bulk_enabled_for_config "$config_path" && _bad+=("BULK")
+                is_synlimit_enabled_for_config "$config_path" && _bad+=("SYN")
+                if [ ${#_bad[@]} -gt 0 ]; then
+                    _thdr+=$'\n'"  ${YELLOW}⚠ Вкл.:${NC}  ${RED}${_bad[*]}${NC}"
+                else
+                    _thdr+=$'\n'"  ${BOLD}Опции:${NC}   ${GREEN}MSS/SYN откл.${NC}"
+                fi
+                _thdr+=$'\n'"  ${BOLD}Конфиг:${NC}  ${DIM}$(_meko_clip "$config_path" "$_tmax")${NC}"
+            fi
+        else
+            _thdr+=$'\n'"  ${BOLD}Статус:${NC}  ${YELLOW}не установлен${NC}"
+        fi
+
+        meko_menu choice "$_thdr" "назад" "$_t_last" \
+            "---Установка и управление" \
+            "1|Установить / обновить Telemt|Установка, обновление или откат версии|green" \
+            "2|Установить Telemt в Docker|Контейнерная установка Telemt|" \
+            "3|Открыть конфиг Telemt|Редактировать telemt.toml|" \
+            "4|Перезапустить Telemt|Перезапуск службы или контейнера|" \
+            "5|Указать путь к конфигу|Сменить путь к telemt.toml|" \
+            "6|Посмотреть логи Telemt|Последние записи журнала|" \
+            "---Пользователи и WEB" \
+            "7|Ссылка MTProto|Показать tg://proxy для пользователя|" \
+            "8|Добавить пользователей|Создать нового пользователя и секрет|" \
+            "9|WEB-прокси (WEB / оба)|Установка Nginx+SSL, путь, tg://webproxy|" \
+            "---Настройки и бэкап" \
+            "10|${_mss_lbl}|${_mss_hint}|${_mss_col}" \
+            "11|Панель Telemt|Веб-панель telemt_panel|" \
+            "12|Бэкап и восстановление|Архив настроек и конфига Telemt|" \
+            "13|Движок Telemt (архив)|Кастомная сборка из архива|" \
+            "14|Удалить Telemt|Обычный или Docker-вариант|red" \
+            "0|Назад|Вернуться в меню прокси|dim" || break
     else
-        current_path=$(get_config_path)
-        echo -e "  ${DIM}Текущий путь к конфигу: ${current_path}${NC}"
+        clear 2>/dev/null || true
         echo ""
+        echo -e "  ${BOLD}Telemt меню v2.3${NC}"
+        echo -e "  ${DIM}────────────────────────────────────${NC}"
+        echo -e "  ${CYAN}[1]${NC} Установить / обновить Telemt"
+        echo -e "  ${CYAN}[2]${NC} Установить Telemt в Docker"
+        echo -e "  ${CYAN}[3]${NC} Открыть конфиг Telemt"
+        echo -e "  ${CYAN}[4]${NC} Перезапустить Telemt"
+        echo -e "  ${CYAN}[5]${NC} Указать путь к конфигу"
+        echo -e "  ${CYAN}[6]${NC} Посмотреть логи Telemt"
+        echo -e "  ${CYAN}[7]${NC} Ссылка MTProto"
+        echo -e "  ${CYAN}[8]${NC} Добавить пользователей"
+        echo -e "  ${CYAN}[9]${NC} WEB-прокси"
+        echo -e "  ${CYAN}[10]${NC} ${_mss_lbl}"
+        echo -e "  ${CYAN}[11]${NC} Панель Telemt"
+        echo -e "  ${CYAN}[12]${NC} Бэкап и восстановление"
+        echo -e "  ${CYAN}[13]${NC} Движок Telemt (архив)"
+        echo -e "  ${RED}[14]${NC} Удалить Telemt"
+        echo -e "  ${DIM}[0] Назад${NC}"
+        echo ""
+        echo -en "  ${BOLD}Выбор (0 — назад):${NC} "
+        { read -r choice </dev/tty; } 2>/dev/null || { echo; break; }
     fi
-    
-    echo -en "  ${BOLD}Выбор:${NC} "
-    { read -r choice </dev/tty; } 2>/dev/null || { echo; break; }
 
     case "$choice" in
-        1)
-            install_telemt
-            ;;
-        2)
-            install_telemt_docker
-            ;;
-        3)
-            edit_config
-            ;;
-        4)
-            restart_telemt
-            ;;
-        5)
-            update_config_path
-            ;;
-        6)
-            view_logs
-            ;;
-        7)
-            find_user_link
-            ;;
-        8)
-            manage_mss
-            ;;
-        9)
-            purge_telemt_menu
-            ;;
-        a|A)
+        1) _t_last=1; install_telemt ;;
+        2) _t_last=2; install_telemt_docker ;;
+        3) _t_last=3; edit_config ;;
+        4) _t_last=4; restart_telemt ;;
+        5) _t_last=5; update_config_path ;;
+        6) _t_last=6; view_logs ;;
+        7) _t_last=7; find_user_link ;;
+        8|u|U) _t_last=8; add_users_menu || true ;;
+        9|w|W) _t_last=9; web_proxy_menu || true ;;
+        10) _t_last=10; manage_mss ;;
+        11|a|A)
+            _t_last=11
             if [ -f "/opt/mtpr-simple/proxys/telemt_panel_amirotin.sh" ]; then
-                # Без exec: панель — дочерний процесс, меню Telemt остаётся живым.
                 bash /opt/mtpr-simple/proxys/telemt_panel_amirotin.sh </dev/tty || true
             else
                 echo ""
@@ -3080,27 +3098,12 @@ while true; do
                 pause_key "Нажмите любую клавишу для возврата"
             fi
             ;;
-        u|U)
-            add_users_menu || true
-            ;;
-        w|W)
-            web_proxy_menu || true
-            ;;
-        b|B)
-            telemt_backup_menu || true
-            ;;
-        e|E)
-            engine_menu || true
-            ;;
-        0)
-            # Выход из меню Telemt. proxymenu.sh ждёт нас как дочерний
-            # процесс и сам вернётся в свой цикл; exec плодил копии (issue #35).
-            break
-            ;;
-        *)
-            echo "  Неверный выбор"
-            sleep 0.1
-            ;;
+        12|b|B) _t_last=12; telemt_backup_menu || true ;;
+        13|e|E) _t_last=13; engine_menu || true ;;
+        14) _t_last=14; purge_telemt_menu ;;
+        ""|__REFRESH__) continue ;;
+        0|__BACK__|q|Q) break ;;
+        *) echo "  Неверный выбор"; sleep 0.1 ;;
     esac
 done
 fi

@@ -5,10 +5,15 @@
 # перенесены и адаптированы из https://github.com/Liafanx/MTProxyL (спасибо @Liafanx / Васе)
 
 # ── Цвета ─────────────────────────────────────────────────────
-if [ -z "${RED:-}" ]; then
-    RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'
-    BLUE='\033[0;34m'; CYAN='\033[0;36m'
-    BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
+if [ -z "${_MEKO_COMMON_LOADED:-}" ]; then
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+        RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'
+        BLUE='\033[0;34m'; CYAN='\033[0;36m'
+        BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
+    else
+        RED=''; GREEN=''; YELLOW=''; BLUE=''; CYAN=''
+        BOLD=''; DIM=''; NC=''
+    fi
 fi
 
 # ── Логирование ─────────────────────────────────────────────
@@ -1920,35 +1925,59 @@ zapret2_check_wscale() {
 }
 
 # ── Интерактивные меню ────────────────────────────────────────
+_z2_ensure_common() {
+    declare -f meko_menu >/dev/null 2>&1 && return 0
+    local _dir
+    _dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+    if [ -r "/opt/mtpr-simple/data/common.sh" ]; then
+        # shellcheck source=/dev/null
+        . "/opt/mtpr-simple/data/common.sh"
+    elif [ -r "${_dir}/common.sh" ]; then
+        # shellcheck source=/dev/null
+        . "${_dir}/common.sh"
+    fi
+}
+
 _zapret2_profile_label() {
     case "$ZAPRET2_PROFILE" in
-        v6)   echo "v6 — MEKO 1-byte seq=S0 (рекомендуется)" ;;
-        v3.1) echo "v3.1 — MTProxyL PAWS 3.5 КБ (спасибо @Liafanx)" ;;
-        v3)   echo "v3 — классический PAWS 55 КБ" ;;
-        v2)   echo "v2 — адаптивное окно по wscale" ;;
-        *)    echo "v1 — фиксированное окно (устаревший)" ;;
+        v6)   echo "v6 — MEKO 1-byte seq=S0 ★" ;;
+        v3.1) echo "v3.1 — MTProxyL PAWS 3.5 КБ" ;;
+        v3)   echo "v3 — PAWS 55 КБ" ;;
+        v2)   echo "v2 — адаптивное окно wscale" ;;
+        *)    echo "v1 — фиксированное окно" ;;
     esac
 }
 
 show_zapret2_profile_menu() {
-    local _c=""
-    clear 2>/dev/null || true
-    echo -e "\n  ${BOLD}ВЫБОР ПРОФИЛЯ ZAPRET2${NC}\n"
-    echo -e "  ${GREEN}[1]${NC} ${BOLD}v6 (MEKO 1-byte seq=S0)${NC}   ${GREEN}★ Рекомендуется${NC}"
-    echo -e "      ${DIM}Stateless SYN+ACK-only: 1 байт seq=S0, 0 % CPU на данных, 0 лишнего RTT, plain/dd/ee, TS+no-TS${NC}"
-    echo -e "  ${CYAN}[2]${NC} ${BOLD}v3.1 (MTProxyL PAWS)${NC}      ${DIM}Спасибо @Liafanx — компактный PAWS 3.5 КБ + эскалация nots + fallback${NC}"
-    echo -e "  ${CYAN}[3]${NC} ${BOLD}v3 (PAWS 55 КБ)${NC}           ${DIM}Предыдущий профиль PAWS + нарезка ServerHello${NC}"
-    echo -e "  ${CYAN}[4]${NC} ${BOLD}v2 (окно по wscale)${NC}       ${DIM}Адаптивный зажим окна + iOS-профиль${NC}"
-    echo -e "  ${DIM}[5] v1 (фиксированное окно)    Старый профиль${NC}"
-    echo -e "  ${DIM}[0] Назад${NC}\n"
-    _z2_read_tty _c "  Выбор [1-5, 0]: " || return 0
+    _z2_ensure_common
+    local _c="" _hdr=""
+    if declare -f meko_menu >/dev/null 2>&1; then
+        _hdr=$(meko_header "Выбор профиля Zapret2" "Текущий: ${ZAPRET2_PROFILE}")
+        meko_menu _c "$_hdr" "назад" "" \
+            "1|v6 (MEKO 1-byte seq=S0) ★|SYN+ACK 1 байт seq=S0, 0% CPU на данных, plain/dd/ee|green" \
+            "2|v3.1 (MTProxyL PAWS)|Компактный PAWS 3.5 КБ + эскалация nots + fallback|" \
+            "3|v3 (PAWS 55 КБ)|Предыдущий профиль PAWS + нарезка ServerHello|" \
+            "4|v2 (окно по wscale)|Адаптивный зажим окна + iOS-профиль|" \
+            "5|v1 (фиксированное окно)|Старый профиль|dim" \
+            "0|Назад|Вернуться без изменений|dim" || return 0
+    else
+        clear 2>/dev/null || true
+        echo -e "\n  ${BOLD}Выбор профиля Zapret2${NC}\n"
+        echo -e "  ${GREEN}[1]${NC} ${BOLD}v6 (MEKO 1-byte seq=S0) ★${NC}"
+        echo -e "  ${CYAN}[2]${NC} ${BOLD}v3.1 (MTProxyL PAWS)${NC}"
+        echo -e "  ${CYAN}[3]${NC} ${BOLD}v3 (PAWS 55 КБ)${NC}"
+        echo -e "  ${CYAN}[4]${NC} ${BOLD}v2 (окно по wscale)${NC}"
+        echo -e "  ${DIM}[5] v1 (фиксированное окно)${NC}"
+        echo -e "  ${DIM}[0] Назад${NC}\n"
+        _z2_read_tty _c "  Выбор [1-5, 0]: " || return 0
+    fi
     case "$_c" in
         1) zapret2_set_profile v6 ;;
         2) zapret2_set_profile v3.1 ;;
         3) zapret2_set_profile v3 ;;
         4) zapret2_set_profile v2 ;;
         5) zapret2_set_profile v1 ;;
-        0|"") return 0 ;;
+        0|""|__BACK__|q|Q) return 0 ;;
         *) log_warning "Неверный выбор" ;;
     esac
     pause_key
@@ -2058,29 +2087,49 @@ show_zapret2_profile_params() {
 }
 
 show_zapret2_settings_menu() {
-    local _c="" _v=""
+    _z2_ensure_common
+    local _c="" _v="" _last="" _hdr="" _fip _dbg
     while true; do
-        clear 2>/dev/null || true
-        echo -e "\n  ${BOLD}СЕТЕВЫЕ И ОБЩИЕ НАСТРОЙКИ ZAPRET2${NC}\n"
-        echo -e "  ${CYAN}[1]${NC}  Основной порт       [$(zapret2_main_port)]"
-        echo -e "  ${CYAN}[2]${NC}  Доп. порты          [${ZAPRET2_EXTRA_PORTS:-нет}]"
-        echo -e "  ${CYAN}[3]${NC}  Фильтр по IP        [$([ "$ZAPRET2_FILTER_IP_ENABLED" = true ] && echo "$ZAPRET2_FILTER_IP" || echo "выключен")]"
-        echo -e "  ${CYAN}[4]${NC}  Мимо очереди (VPN)  [${ZAPRET2_EXCLUDE_IFACES:-нет}]"
-        echo -e "  ${CYAN}[5]${NC}  Цепочка NFT         [${ZAPRET2_HOOK}]  ${DIM}(auto/host/forward)${NC}"
-        echo -e "  ${CYAN}[6]${NC}  NFQUEUE             [${ZAPRET2_QNUM}]"
-        echo -e "  ${CYAN}[7]${NC}  Экземпляры nfqws2   [${ZAPRET2_INSTANCES} -> $(zapret2_instance_count)]"
-        echo -e "  ${CYAN}[8]${NC}  fwmark              [${ZAPRET2_FWMARK}]"
-        echo -e "  ${CYAN}[9]${NC}  UID:GID             [${ZAPRET2_UID}:${ZAPRET2_GID}]"
-        echo -e "  ${CYAN}[10]${NC} Debug лог           [$([ "$ZAPRET2_DEBUG" = true ] && echo "вкл" || echo "выкл")]"
-        echo -e "  ${YELLOW}[11]${NC} Сбросить настройки к дефолту"
-        echo -e "  ${DIM}[0]  Назад${NC}\n"
-        _z2_read_tty _c "  Выбор [0-11]: " || return 0
+        _fip=$([ "$ZAPRET2_FILTER_IP_ENABLED" = true ] && echo "$ZAPRET2_FILTER_IP" || echo "выкл")
+        _dbg=$([ "$ZAPRET2_DEBUG" = true ] && echo "вкл" || echo "выкл")
+        if declare -f meko_menu >/dev/null 2>&1; then
+            _hdr=$(meko_header "Настройки Zapret2" "Сеть, порты и очереди NFQUEUE")
+            meko_menu _c "$_hdr" "назад" "$_last" \
+                "1|Осн. порт: $(zapret2_main_port)|Пусто = автоопределение порта прокси|" \
+                "2|Доп. порты: ${ZAPRET2_EXTRA_PORTS:-нет}|Список или диапазон (8443,2053-2096)|" \
+                "3|Фильтр IP: ${_fip}|IPv4 через запятую, auto или off|" \
+                "4|Мимо VPN: ${ZAPRET2_EXCLUDE_IFACES:-нет}|Интерфейсы вне очереди (wg0 tun0 awg0)|" \
+                "5|Цепочка NFT: ${ZAPRET2_HOOK}|auto / host / forward|" \
+                "6|NFQUEUE: ${ZAPRET2_QNUM}|Начальный номер очереди (1..65000)|" \
+                "7|Экземпляры: ${ZAPRET2_INSTANCES} ($(zapret2_instance_count))|Количество процессов nfqws2 (auto или 1..16)|" \
+                "8|fwmark: ${ZAPRET2_FWMARK}|Метка пакетов (по умолчанию 0x40000000)|" \
+                "9|UID:GID: ${ZAPRET2_UID}:${ZAPRET2_GID}|Пользователь процесса nfqws2|" \
+                "10|Debug лог: ${_dbg}|Включить/выключить отладочный журнал|" \
+                "11|Сбросить настройки|Вернуть значения по умолчанию|yellow" \
+                "0|Назад|Вернуться в меню Zapret2|dim" || return 0
+        else
+            clear 2>/dev/null || true
+            echo -e "\n  ${BOLD}Настройки Zapret2${NC}\n"
+            echo -e "  ${CYAN}[1]${NC} Осн. порт [$(zapret2_main_port)]"
+            echo -e "  ${CYAN}[2]${NC} Доп. порты [${ZAPRET2_EXTRA_PORTS:-нет}]"
+            echo -e "  ${CYAN}[3]${NC} Фильтр IP [${_fip}]"
+            echo -e "  ${CYAN}[4]${NC} Мимо VPN [${ZAPRET2_EXCLUDE_IFACES:-нет}]"
+            echo -e "  ${CYAN}[5]${NC} Цепочка NFT [${ZAPRET2_HOOK}]"
+            echo -e "  ${CYAN}[6]${NC} NFQUEUE [${ZAPRET2_QNUM}]"
+            echo -e "  ${CYAN}[7]${NC} Экземпляры [${ZAPRET2_INSTANCES} -> $(zapret2_instance_count)]"
+            echo -e "  ${CYAN}[8]${NC} fwmark [${ZAPRET2_FWMARK}]"
+            echo -e "  ${CYAN}[9]${NC} UID:GID [${ZAPRET2_UID}:${ZAPRET2_GID}]"
+            echo -e "  ${CYAN}[10]${NC} Debug лог [${_dbg}]"
+            echo -e "  ${YELLOW}[11]${NC} Сбросить настройки"
+            echo -e "  ${DIM}[0] Назад${NC}\n"
+            _z2_read_tty _c "  Выбор [0-11]: " || return 0
+        fi
         case "$_c" in
-            1) _z2_read_tty _v "  Основной порт (пусто = авто): " || return 0
+            1) _last=1; _z2_read_tty _v "  Основной порт (пусто = авто): " || return 0
                if [ -z "$_v" ] || zapret2_validate_port_num "$_v"; then ZAPRET2_PORT="$_v"; save_settings; zapret2_update_config; else log_error "Некорректный порт"; fi ;;
-            2) _z2_read_tty _v "  Доп. порты (8443,2053-2096 или пусто): " || return 0
+            2) _last=2; _z2_read_tty _v "  Доп. порты (8443,2053-2096 или пусто): " || return 0
                if zapret2_validate_extra_ports "$_v"; then ZAPRET2_EXTRA_PORTS="$_v"; save_settings; zapret2_update_config; else log_error "Некорректный список портов"; fi ;;
-            3) _z2_read_tty _v "  IPv4 (через запятую, auto или off): " || return 0
+            3) _last=3; _z2_read_tty _v "  IPv4 (через запятую, auto или off): " || return 0
                case "${_v,,}" in
                    "") ;;
                    off|нет|выкл) ZAPRET2_FILTER_IP_ENABLED="false"; save_settings; zapret2_update_config ;;
@@ -2088,58 +2137,83 @@ show_zapret2_settings_menu() {
                          if [ -n "$_v" ]; then ZAPRET2_FILTER_IP="$_v"; ZAPRET2_FILTER_IP_ENABLED="true"; save_settings; zapret2_update_config; else log_error "Не удалось определить IPv4"; fi ;;
                    *) if zapret2_validate_ipv4_list "$_v"; then ZAPRET2_FILTER_IP="$_v"; ZAPRET2_FILTER_IP_ENABLED="true"; save_settings; zapret2_update_config; else log_error "Некорректный IPv4"; fi ;;
                esac ;;
-            4) _z2_read_tty _v "  Интерфейсы через пробел (напр. wg0 tun0 awg0; пусто = убрать): " || return 0
+            4) _last=4; _z2_read_tty _v "  Интерфейсы через пробел (напр. wg0 tun0 awg0; пусто = убрать): " || return 0
                if zapret2_validate_ifaces "$_v"; then ZAPRET2_EXCLUDE_IFACES="$_v"; save_settings; zapret2_update_config; else log_error "Некорректные имена интерфейсов"; fi ;;
-            5) _z2_read_tty _v "  Цепочка NFT (auto/host/forward) [${ZAPRET2_HOOK}]: " || return 0
+            5) _last=5; _z2_read_tty _v "  Цепочка NFT (auto/host/forward) [${ZAPRET2_HOOK}]: " || return 0
                case "$_v" in auto|host|forward) ZAPRET2_HOOK="$_v"; save_settings; zapret2_update_config ;; esac ;;
-            6) _z2_read_tty _v "  Начальный номер NFQUEUE (1..65000) [${ZAPRET2_QNUM}]: " || return 0
+            6) _last=6; _z2_read_tty _v "  Начальный номер NFQUEUE (1..65000) [${ZAPRET2_QNUM}]: " || return 0
                if [[ "$_v" =~ ^[0-9]+$ ]] && [ "$((10#$_v))" -ge 1 ] && [ "$((10#$_v))" -le 65000 ]; then ZAPRET2_QNUM="$((10#$_v))"; save_settings; zapret2_update_config; else log_error "Некорректный номер очереди"; fi ;;
-            7) _z2_read_tty _v "  Экземпляры nfqws2 (auto или 1..16) [${ZAPRET2_INSTANCES}]: " || return 0
+            7) _last=7; _z2_read_tty _v "  Экземпляры nfqws2 (auto или 1..16) [${ZAPRET2_INSTANCES}]: " || return 0
                if [ "$_v" = auto ]; then ZAPRET2_INSTANCES="auto"; save_settings; zapret2_update_config
                elif [[ "$_v" =~ ^[0-9]+$ ]] && [ "$((10#$_v))" -ge 1 ] && [ "$((10#$_v))" -le 16 ]; then ZAPRET2_INSTANCES="$((10#$_v))"; save_settings; zapret2_update_config
                else log_error "Укажите auto или 1..16"; fi ;;
-            8) _z2_read_tty _v "  fwmark (0x...) [${ZAPRET2_FWMARK}]: " || return 0
+            8) _last=8; _z2_read_tty _v "  fwmark (0x...) [${ZAPRET2_FWMARK}]: " || return 0
                if [[ "$_v" =~ ^0x[0-9a-fA-F]+$ ]]; then ZAPRET2_FWMARK="$_v"; save_settings; zapret2_update_config; else log_error "Формат: 0x40000000"; fi ;;
-            9) _z2_read_tty _v "  UID:GID [${ZAPRET2_UID}:${ZAPRET2_GID}]: " || return 0
+            9) _last=9; _z2_read_tty _v "  UID:GID [${ZAPRET2_UID}:${ZAPRET2_GID}]: " || return 0
                if [[ "$_v" =~ ^([0-9]+):([0-9]+)$ ]]; then ZAPRET2_UID="$((10#${BASH_REMATCH[1]}))"; ZAPRET2_GID="$((10#${BASH_REMATCH[2]}))"; save_settings; zapret2_update_config; else log_error "Формат: 0:0"; fi ;;
-            10) [ "$ZAPRET2_DEBUG" = true ] && ZAPRET2_DEBUG="false" || ZAPRET2_DEBUG="true"
+            10) _last=10; [ "$ZAPRET2_DEBUG" = true ] && ZAPRET2_DEBUG="false" || ZAPRET2_DEBUG="true"
                 save_settings; zapret2_update_config ;;
-            11) zapret2_reset_defaults ;;
-            0|"") return 0 ;;
+            11) _last=11; zapret2_reset_defaults ;;
+            ""|__REFRESH__) continue ;;
+            0|__BACK__|q|Q) return 0 ;;
         esac
         pause_key
     done
 }
 
 show_zapret2_exclude_menu() {
-    local _c="" _e=""
+    _z2_ensure_common
+    local _c="" _e="" _hdr="" _list=""
     while true; do
-        clear 2>/dev/null || true
-        echo -e "\n  ${BOLD}IP-ИСКЛЮЧЕНИЯ ZAPRET2${NC}\n"
-        local _list; _list=$(zapret2_exclude_command list)
-        printf '%s\n\n' "${_list:-  (список пуст)}"
-        echo -e "  ${GREEN}[1]${NC} Добавить IPv4 / CIDR   ${RED}[2]${NC} Удалить запись   ${DIM}[0] Назад${NC}\n"
-        _z2_read_tty _c "  Выбор [0-2]: " || return 0
+        _list=$(zapret2_exclude_command list)
+        if declare -f meko_menu >/dev/null 2>&1; then
+            _hdr=$(meko_header "IP-исключения Zapret2")
+            _hdr+=$'\n'"${_list:-  (список пуст)}"
+            meko_menu _c "$_hdr" "назад" "" \
+                "1|Добавить IPv4 / CIDR|Добавить адрес в обход Zapret2|green" \
+                "2|Удалить запись|Убрать адрес из исключений|red" \
+                "0|Назад|Вернуться в меню Zapret2|dim" || return 0
+        else
+            clear 2>/dev/null || true
+            echo -e "\n  ${BOLD}IP-исключения Zapret2${NC}\n"
+            printf '%s\n\n' "${_list:-  (список пуст)}"
+            echo -e "  ${GREEN}[1]${NC} Добавить   ${RED}[2]${NC} Удалить   ${DIM}[0] Назад${NC}\n"
+            _z2_read_tty _c "  Выбор [0-2]: " || return 0
+        fi
         case "$_c" in
             1) _z2_read_tty _e "  IPv4 или CIDR: " || return 0; [ -n "$_e" ] && zapret2_exclude_command add "$_e" ;;
             2) _z2_read_tty _e "  IPv4 или CIDR: " || return 0; [ -n "$_e" ] && zapret2_exclude_command remove "$_e" ;;
-            0|"") return 0 ;;
+            ""|__REFRESH__) continue ;;
+            0|__BACK__|q|Q) return 0 ;;
         esac
         pause_key
     done
 }
 
 show_zapret2_instances_menu() {
-    local _c="" _p="" _prof="" _yn=""
+    _z2_ensure_common
+    local _c="" _p="" _prof="" _yn="" _hdr="" _st=""
     while true; do
-        clear 2>/dev/null || true
-        echo -e "\n  ${BOLD}ДОПОЛНИТЕЛЬНЫЕ ЭКЗЕМПЛЯРЫ ZAPRET2 ПО ПОРТАМ${NC}\n"
-        zapret2_instance_status
-        echo ""
-        echo -e "  ${GREEN}[1]${NC} Добавить   ${CYAN}[2]${NC} Запустить   ${YELLOW}[3]${NC} Остановить   ${RED}[4]${NC} Удалить   ${DIM}[0] Назад${NC}\n"
-        _z2_read_tty _c "  Выбор [0-4]: " || return 0
+        _st=$(zapret2_instance_status)
+        if declare -f meko_menu >/dev/null 2>&1; then
+            _hdr=$(meko_header "Экземпляры Zapret2" "Дополнительные порты")
+            [ -n "$_st" ] && _hdr+=$'\n'"$_st"
+            meko_menu _c "$_hdr" "назад" "" \
+                "1|Добавить экземпляр|Завести отдельный порт и профиль|green" \
+                "2|Запустить|Запустить экземпляр по порту|" \
+                "3|Остановить|Остановить экземпляр по порту|yellow" \
+                "4|Удалить|Удалить службу и конфиг порта|red" \
+                "0|Назад|Вернуться в меню Zapret2|dim" || return 0
+        else
+            clear 2>/dev/null || true
+            echo -e "\n  ${BOLD}Экземпляры Zapret2 по портам${NC}\n"
+            printf '%s\n\n' "$_st"
+            echo -e "  ${GREEN}[1]${NC} Добавить  ${CYAN}[2]${NC} Старт  ${YELLOW}[3]${NC} Стоп  ${RED}[4]${NC} Удалить  ${DIM}[0] Назад${NC}\n"
+            _z2_read_tty _c "  Выбор [0-4]: " || return 0
+        fi
         case "$_c" in
-            0|"") return 0 ;;
+            ""|__REFRESH__) continue ;;
+            0|__BACK__|q|Q) return 0 ;;
             1) _z2_read_tty _p "  Публичный TCP-порт: " || return 0
                _z2_read_tty _prof "  Профиль (v6/v3.1/v3/v2/v1) [v6]: " || return 0
                zapret2_instance_command add "$_p" "${_prof:-v6}" ;;
@@ -2154,43 +2228,87 @@ show_zapret2_instances_menu() {
 }
 
 show_zapret2_menu() {
+    _z2_ensure_common
     load_settings 2>/dev/null || true
-    local _c=""
+    local _c="" _last="" _hdr="" _st_short="" _z2_full=""
     while true; do
-        clear 2>/dev/null || true
-        echo -e "\n  ${BOLD}═══ ZAPRET2 MTPROTO FIX (v6 MEKO + MTProxyL v3.1) ═══${NC}\n"
-        echo -e "  Статус:   $(zapret2_status)"
-        echo -e "  Профиль:  ${BOLD}$(_zapret2_profile_label)${NC}"
-        echo -e "  Порты:    ${DIM}$(zapret2_filter_ports) · NFQUEUE=$(zapret2_queue_spec) (×$(zapret2_instance_count))${NC}\n"
-        echo -e "  ${CYAN}[1]${NC}  Выбрать профиль              ${DIM}(v6 MEKO по умолчанию / v3.1 @Liafanx / v3 / v2 / v1)${NC}"
-        echo -e "  ${CYAN}[2]${NC}  Параметры профиля ${ZAPRET2_PROFILE}"
-        echo -e "  ${CYAN}[3]${NC}  IP-исключения"
-        echo -e "  ${CYAN}[4]${NC}  Сетевые и общие настройки    ${DIM}(порты, IP, VPN-интерфейсы, NFQUEUE, мульти-очереди)${NC}"
-        echo -e "  ${GREEN}[5]${NC}  Установить / переустановить"
-        echo -e "  ${CYAN}[6]${NC}  Дополнительные экземпляры по портам"
-        if [ "${ZAPRET2_APPLIED:-false}" = "true" ]; then
-            echo -e "  ${CYAN}[7]${NC}  Перезапустить"
-            echo -e "  ${YELLOW}[8]${NC}  Остановить"
-            echo -e "  ${RED}[9]${NC}  Удалить полностью (без хвостов)"
-        elif zapret2_has_residue; then
-            echo -e "  ${YELLOW}[9]${NC}  Очистить остаточные следы Zapret2"
+        _z2_full=$(zapret2_status)
+        if [[ "$_z2_full" == *"активен"* ]] && [[ "$_z2_full" != *"не активен"* ]]; then
+            _st_short="${GREEN}активен${NC}"
+        elif [[ "$_z2_full" == *"не активен"* ]]; then
+            _st_short="${YELLOW}остановлен${NC}"
+        else
+            _st_short="${DIM}не установлен${NC}"
         fi
-        echo -e "  ${CYAN}[10]${NC} Диагностика (systemd + NFQUEUE + NFT + wscale)"
-        echo -e "  ${CYAN}[11]${NC} Показать конфиг, Lua и таблицу NFT"
-        echo -e "  ${CYAN}[12]${NC} Логи службы"
-        echo -e "  ${DIM}[0]  Назад${NC}\n"
-        _z2_read_tty _c "  Выбор [0-12]: " || return 0
+
+        if declare -f meko_menu >/dev/null 2>&1; then
+            _hdr=$(meko_header "Zapret2 MTProto Fix")
+            _hdr+=$'\n'"  ${BOLD}Статус:${NC}  ${_st_short}"
+            _hdr+=$'\n'"  ${BOLD}Профиль:${NC} ${BOLD}${ZAPRET2_PROFILE}${NC}"
+            _hdr+=$'\n'"  ${BOLD}Порты:${NC}   ${DIM}$(zapret2_filter_ports) · q=$(zapret2_queue_spec) (×$(zapret2_instance_count))${NC}"
+
+            local -a _items=(
+                "1|Выбрать профиль|v6 MEKO / v3.1 / v3 / v2 / v1|"
+                "2|Параметры профиля ${ZAPRET2_PROFILE}|Тонкая настройка текущего профиля|"
+                "3|IP-исключения|Адреса и подсети вне обработки Zapret2|"
+                "4|Сетевые настройки|Порты, IP, VPN-интерфейсы, NFQUEUE, очереди|"
+                "5|Установить / обновить|Поставить или переустановить Zapret2|green"
+                "6|Доп. экземпляры|Отдельные инстансы Zapret2 по портам|"
+            )
+            if [ "${ZAPRET2_APPLIED:-false}" = "true" ]; then
+                _items+=(
+                    "7|Перезапустить|Перезапустить службу Zapret2|"
+                    "8|Остановить|Остановить службу без удаления|yellow"
+                    "9|Удалить полностью|Служба, nft-таблица, конфиги без хвостов|red"
+                )
+            elif zapret2_has_residue; then
+                _items+=("9|Очистить следы Zapret2|Удалить остаточные файлы и правила|yellow")
+            fi
+            _items+=(
+                "10|Диагностика|systemd, NFQUEUE, NFT и wscale|"
+                "11|Конфиг, Lua и NFT|Показать текущие правила и скрипт|"
+                "12|Логи службы|Последние записи journalctl и debug|"
+                "0|Назад|Вернуться в предыдущее меню|dim"
+            )
+            meko_menu _c "$_hdr" "назад" "$_last" "${_items[@]}" || return 0
+        else
+            clear 2>/dev/null || true
+            echo -e "\n  ${BOLD}Zapret2 MTProto Fix${NC}\n"
+            echo -e "  Статус:  ${_st_short}"
+            echo -e "  Профиль: ${BOLD}$(_zapret2_profile_label)${NC}"
+            echo -e "  Порты:   ${DIM}$(zapret2_filter_ports) · q=$(zapret2_queue_spec)${NC}\n"
+            echo -e "  ${CYAN}[1]${NC} Выбрать профиль"
+            echo -e "  ${CYAN}[2]${NC} Параметры профиля ${ZAPRET2_PROFILE}"
+            echo -e "  ${CYAN}[3]${NC} IP-исключения"
+            echo -e "  ${CYAN}[4]${NC} Сетевые настройки"
+            echo -e "  ${GREEN}[5]${NC} Установить / обновить"
+            echo -e "  ${CYAN}[6]${NC} Доп. экземпляры"
+            if [ "${ZAPRET2_APPLIED:-false}" = "true" ]; then
+                echo -e "  ${CYAN}[7]${NC} Перезапустить"
+                echo -e "  ${YELLOW}[8]${NC} Остановить"
+                echo -e "  ${RED}[9]${NC} Удалить полностью"
+            elif zapret2_has_residue; then
+                echo -e "  ${YELLOW}[9]${NC} Очистить следы Zapret2"
+            fi
+            echo -e "  ${CYAN}[10]${NC} Диагностика"
+            echo -e "  ${CYAN}[11]${NC} Конфиг, Lua и NFT"
+            echo -e "  ${CYAN}[12]${NC} Логи службы"
+            echo -e "  ${DIM}[0] Назад${NC}\n"
+            _z2_read_tty _c "  Выбор [0-12]: " || return 0
+        fi
+
         case "$_c" in
-            1) show_zapret2_profile_menu ;;
-            2) show_zapret2_profile_params ;;
-            3) show_zapret2_exclude_menu ;;
-            4) show_zapret2_settings_menu ;;
-            5) zapret2_install; pause_key ;;
-            6) show_zapret2_instances_menu ;;
-            7) [ "${ZAPRET2_APPLIED:-false}" = "true" ] && zapret2_start_existing; pause_key ;;
-            8) [ "${ZAPRET2_APPLIED:-false}" = "true" ] && zapret2_stop; pause_key ;;
-            9) zapret2_full_cleanup; pause_key ;;
+            1) _last=1; show_zapret2_profile_menu ;;
+            2) _last=2; show_zapret2_profile_params ;;
+            3) _last=3; show_zapret2_exclude_menu ;;
+            4) _last=4; show_zapret2_settings_menu ;;
+            5) _last=5; zapret2_install; pause_key ;;
+            6) _last=6; show_zapret2_instances_menu ;;
+            7) _last=7; [ "${ZAPRET2_APPLIED:-false}" = "true" ] && zapret2_start_existing; pause_key ;;
+            8) _last=8; [ "${ZAPRET2_APPLIED:-false}" = "true" ] && zapret2_stop; pause_key ;;
+            9) _last=9; zapret2_full_cleanup; pause_key ;;
             10)
+                _last=10
                 echo ""
                 systemctl status "$ZAPRET2_SERVICE" --no-pager -l 2>/dev/null || true
                 echo ""; zapret2_check_wscale
@@ -2200,6 +2318,7 @@ show_zapret2_menu() {
                 nft list table ip "$ZAPRET2_NFT_TABLE" 2>/dev/null || echo "  (нет)"
                 pause_key ;;
             11)
+                _last=11
                 echo ""; echo -e "  ${BOLD}=== ${ZAPRET2_CONF} ===${NC}"
                 cat "$ZAPRET2_CONF" 2>/dev/null || echo "  (нет)"
                 echo ""; echo -e "  ${BOLD}=== ${ZAPRET2_LUA} (первые 60 строк) ===${NC}"
@@ -2208,10 +2327,12 @@ show_zapret2_menu() {
                 nft list table ip "$ZAPRET2_NFT_TABLE" 2>/dev/null || echo "  (нет)"
                 pause_key ;;
             12)
+                _last=12
                 echo ""; journalctl -u "$ZAPRET2_SERVICE" -n 30 --no-pager 2>/dev/null || true
                 [ "$ZAPRET2_DEBUG" = true ] && [ -f "$ZAPRET2_DEBUG_LOG" ] && tail -n 50 "$ZAPRET2_DEBUG_LOG"
                 pause_key ;;
-            0|"") return 0 ;;
+            ""|__REFRESH__) continue ;;
+            0|__BACK__|q|Q) return 0 ;;
         esac
     done
 }
