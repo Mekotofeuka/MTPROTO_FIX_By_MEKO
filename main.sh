@@ -95,13 +95,14 @@ ensure_rules_loaded() {
 
     log_warning "Файл $RULES_SCRIPT не найден, скачиваю с GitHub..."
     mkdir -p "$INSTALL_DIR/data"
-    if curl -fsSL --max-time 5 "https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main/data/rules.sh" -o "$RULES_SCRIPT"; then
+    if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main/data/rules.sh" -o "$RULES_SCRIPT" && [ -s "$RULES_SCRIPT" ]; then
         chmod +x "$RULES_SCRIPT"
         # shellcheck source=/dev/null
         source "$RULES_SCRIPT"
         RULES_LOADED=1
-        if curl -fsSL --max-time 5 "https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main/data/zapret2_fix.sh" -o "$INSTALL_DIR/data/zapret2_fix.sh"; then
-            chmod +x "$INSTALL_DIR/data/zapret2_fix.sh"
+        if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main/data/zapret2_fix.sh" -o "$INSTALL_DIR/data/zapret2_fix.sh" && [ -s "$INSTALL_DIR/data/zapret2_fix.sh" ]; then
+            curl -fsSL --max-time 15 "https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main/data/zapret2_lua.sh" -o "$INSTALL_DIR/data/zapret2_lua.sh" || true
+            chmod +x "$INSTALL_DIR/data/zapret2_fix.sh" "$INSTALL_DIR/data/zapret2_lua.sh" 2>/dev/null || true
             source "$INSTALL_DIR/data/zapret2_fix.sh"
             if declare -f load_settings >/dev/null 2>&1; then load_settings 2>/dev/null || true; fi
         fi
@@ -815,21 +816,36 @@ remove_mekopr() {
             bash "$INSTALL_DIR/data/security.sh" --disable-nft || log_warning "Не удалось снять правила блокировки (продолжаю удаление)"
         fi
 
-        # Zapret2: снять службы (иначе enabled-юниты останутся ссылаться на удалённые файлы)
-        log_info "Останавливаю службы Zapret2 (если ставились)..."
-        local _z2_unit
-        for _z2_unit in mtpr-zapret2-watch.service mtpr-zapret2.service; do
-            systemctl stop "$_z2_unit" >/dev/null 2>&1 || true
-            systemctl disable "$_z2_unit" >/dev/null 2>&1 || true
-            rm -f "/etc/systemd/system/$_z2_unit" || true
-        done
-        rm -f /usr/local/sbin/mtpr-zapret2-watch.sh || true
-        systemctl daemon-reload >/dev/null 2>&1 || true
+        # Zapret2: полный чистый снос служб, доп. экземпляров, NFT, sysctl и файлов
+        log_info "Полная очистка Zapret2 (службы, доп. экземпляры, NFT, sysctl, файлы)..."
+        if ensure_rules_loaded && declare -f zapret2_full_cleanup >/dev/null 2>&1; then
+            zapret2_full_cleanup || log_warning "Zapret2 очищен не полностью — проверьте вручную"
+        else
+            local _z2_unit _z2_tbl
+            for _z2_unit in mtpr-zapret2-watch.service mtpr-zapret2.service; do
+                systemctl stop "$_z2_unit" >/dev/null 2>&1 || true
+                systemctl disable "$_z2_unit" >/dev/null 2>&1 || true
+                rm -f "/etc/systemd/system/$_z2_unit" || true
+            done
+            for _z2_unit in /etc/systemd/system/mtpr-zapret2@*.service; do
+                [ -f "$_z2_unit" ] || continue
+                _z2_unit=$(basename "$_z2_unit")
+                systemctl stop "$_z2_unit" >/dev/null 2>&1 || true
+                systemctl disable "$_z2_unit" >/dev/null 2>&1 || true
+                rm -f "/etc/systemd/system/$_z2_unit" || true
+            done
+            rm -f /usr/local/sbin/mtpr-zapret2-watch.sh /usr/local/sbin/mtpr-zapret2-start.sh \
+                  /etc/sysctl.d/99-mtpr-zapret2.conf /etc/modules-load.d/mtpr-zapret2-conntrack.conf \
+                  /var/log/nfqws2-mtproto.log || true
+            rm -rf /opt/zapret2 /etc/zapret2 || true
+            while IFS= read -r _z2_tbl; do
+                [ -n "$_z2_tbl" ] && nft delete table ip "$_z2_tbl" >/dev/null 2>&1 || true
+            done < <(nft list tables ip 2>/dev/null | awk '$3 ~ /^MTProto(_[0-9]+)?$/ {print $3}')
+            nft delete table ip MTProto >/dev/null 2>&1 || true
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
 
         if ensure_rules_loaded; then
-            if declare -f zapret2_remove_nft >/dev/null 2>&1; then
-                zapret2_remove_nft >/dev/null 2>&1 || log_warning "Не удалось удалить nft-таблицу Zapret2"
-            fi
             if declare -f remove_geoip_bypass >/dev/null 2>&1; then
                 log_info "Удаляю GEOIP-обход SYN-лимита (правило, cron-задача)..."
                 remove_geoip_bypass || log_warning "Не удалось полностью удалить GEOIP-обход"

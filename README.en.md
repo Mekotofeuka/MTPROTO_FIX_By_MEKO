@@ -114,8 +114,8 @@ Install **Telemt** with the **v3 fix** on port `443`, domain `ozon.ru`, **ad_tag
 | `-mtdd` | — | Install [mtdd](https://github.com/ugDeDe/mtdd) (FakeTLS, MTProto proxy) |
 | `-fix` | — | Install [MTProto FIX](https://github.com/Mekotofeuka/MTPROTO_FIX_By_MEKO) |
 | `-no-fix` | — | Do not install the fix |
-| `-fix-type {v2\|v3\|v4\|nft}` | `v3` | Fix type: `v2`/`v3` — iptables, `nft` — v3 via nftables, `v4` — zapret2 (nfqws2) |
-| `-fix-profile {v1\|v2\|v3}` | `v3` | Zapret2 profile: `v1` (fixed window), `v2` (window from wscale), `v3` (ios+all: handshake, service stream, response fragment). Only with `-fix-type v4` |
+| `-fix-type {v4\|v3\|v2\|nft}` | `v4` | Fix type: `v4` — zapret2 (`nfqws2 v1.0.9`, **default**), `v3`/`v2` — iptables, `nft` — v3 via nftables |
+| `-fix-profile {v6\|v3.1\|v3\|v2\|v1}` | `v6` | Zapret2 profile (only with `-fix-type v4`): **`v6`** (default — MEKO fast stateless `SYN+ACK`-only 1-byte `seq=S0`, near-zero CPU, zero extra RTT, `plain`/`dd`/`ee`, works with/without TS, optional `combo` mode), **`v3.1`** (compact PAWS from `Liafanx/MTProxyL`), `v3`, `v2`, `v1` |
 | `-fix-port <port>` | `-port` or `443` | Fix port; a list is allowed: `443,9443` (first is primary) |
 | `-port <port>` | `443` | Proxy port |
 | `-domain <domain>` | `ozon.ru` | Domain used for TLS masking |
@@ -211,7 +211,7 @@ dalink.to/mekome
 [![Contributors](https://contrib.rocks/image?repo=Mekotofeuka/MTPROTO_FIX_By_MEKO)](https://github.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/graphs/contributors)
 - [@CryZFix](https://github.com/CryZFix/)
 - [@Bxhost](https://github.com/bxhost)
-- [@Liafanx](https://github.com/Liafanx)
+- [@Liafanx](https://github.com/Liafanx) (Vasya) — huge thanks for [MTProxyL](https://github.com/Liafanx/MTProxyL) and his work on server-side `zapret2` (`v1`–`v3.1`, `jhash` multi-queue, extra per-port instances, VPN/IP exclusions, and `nfqws2` integration)!
 - [@Andycar](https://github.com/Andycar)
 - https://github.com/Liafanx/MTproxy-reanimation – similar tool, special thanks for marker detection
 - https://assyoucandy.github.io/telemt-server-guide/telemt-keepalive-guide.html

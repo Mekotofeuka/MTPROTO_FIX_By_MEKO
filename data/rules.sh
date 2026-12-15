@@ -721,8 +721,8 @@ install_syn_fix() {
                 ;;
             -profile)
                 case "$2" in
-                    v1|v2|v3) fix_profile="$2" ;;
-                    *) log_warning "Неизвестный профиль zapret2: $2, используется v3"; fix_profile="" ;;
+                    v6|v3.1|v3|v2|v1) fix_profile="$2" ;;
+                    *) log_warning "Неизвестный профиль zapret2: $2, используется v6"; fix_profile="v6" ;;
                 esac
                 shift 2
                 ;;
@@ -816,13 +816,12 @@ install_syn_fix() {
         echo -e "  ${BOLD}Выберите вариант правил ниже"
         echo -e "  ${DIM}══════════════════════════════════════════════"
         echo ""
-        echo -e "  ${YELLOW}[1]${NC}  ${BOLD}V3 фикс iptables${NC} (Разделение устройств по байтам из пакета) - ${BOLD}(Универсальный, частично устарел)${NC}"
+        echo -e "  ${GREEN}[1]${NC}  ${BOLD}V4 фикс zapret2 (профиль v6 MEKO)${NC} — ${GREEN}${BOLD}★ Рекомендуется, быстрый${NC}"
+        echo -e "${DIM}  Stateless SYN+ACK-only 1-byte seq=S0 (v6) / PAWS 3.5 КБ (v3.1 от @Liafanx) / v3 / v2 / v1${NC}"
+        echo -e ""
+        echo -e "  ${YELLOW}[2]${NC}  ${BOLD}V3 фикс iptables${NC} (Разделение устройств по байтам из пакета) - ${BOLD}(Универсальный, частично устарел)${NC}"
         echo -e "${DIM}  Если совпали байты -> это ios и принимаем пакеты без лимита"
         echo -e "${DIM}  Если не совпали байты -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек."
-        echo -e ""
-        echo -e "  ${GREEN}[2]${NC}  ${BOLD}V4 фикс zapret2 ${NC} — ${GREEN}${BOLD}Рекомендуется, быстрый${NC}"
-        echo -e "${DIM}  Работает с помощью zapret2 на уровне TCP-пакетов: ${NC}"
-        echo -e "${DIM}  disorder + badsum + window control (v1) / окно по wscale (v2 бета) / paws (v3)${NC}"
         echo ""
         echo ""
         echo -e "  ${BOLD}Устаревшие версии${NC}"
@@ -841,10 +840,10 @@ install_syn_fix() {
         echo -e "  ${CYAN}[0]${NC}  ${BOLD}Назад/Выход${NC} ${DIM}(ничего не устанавливать)${NC}"
         echo ""
         if { : </dev/tty; } 2>/dev/null; then
-            echo -en "  ${NC}${BOLD}Ввод (По умолчанию - ${GREEN}${BOLD}2 или enter${NC}${BOLD}):${NC} "
+            echo -en "  ${NC}${BOLD}Ввод (По умолчанию - ${GREEN}${BOLD}1 или enter${NC}${BOLD}):${NC} "
             read -r fix_choice </dev/tty
         else
-            echo -en "  ${NC}${BOLD}Ввод (${GREEN}${BOLD}По умолчанию - 2(Enter)${NC}${BOLD}):${NC} "
+            echo -en "  ${NC}${BOLD}Ввод (${GREEN}${BOLD}По умолчанию - 1(Enter)${NC}${BOLD}):${NC} "
             { read -r fix_choice; } 2>/dev/null || true
         fi
 
@@ -863,10 +862,10 @@ install_syn_fix() {
                 ;;
         esac
 
-        if [ -z "$fix_choice" ] || [ "$fix_choice" = "2" ]; then
+        if [ -z "$fix_choice" ] || [ "$fix_choice" = "1" ]; then
             FIX_TYPE="zapret2"
-            log_info "Выбран Zapret2 fix"
-        elif [ "$fix_choice" = "1" ]; then
+            log_info "Выбран Zapret2 fix (v6 по умолчанию)"
+        elif [ "$fix_choice" = "2" ]; then
             FIX_TYPE="new"
             log_info "Выбран v3 iptables"
         elif [ "$fix_choice" = "3" ]; then
@@ -879,7 +878,7 @@ install_syn_fix() {
             FIX_TYPE="docker_classic"
             log_info "Выбран v2 nftables"
         else
-            log_warning "Неверный выбор, используем вариант 2 (Zapret2)"
+            log_warning "Неверный выбор, используем вариант 1 (Zapret2)"
             FIX_TYPE="zapret2"
         fi
         break
@@ -908,24 +907,23 @@ install_syn_fix() {
 
     # ── Если выбран Zapret2 fix в интерактивном режиме ────────
     if [ "$FIX_TYPE" = "zapret2" ]; then
-        if [ -f "/opt/mtpr-simple/data/zapret2_fix.sh" ]; then
-            source /opt/mtpr-simple/data/zapret2_fix.sh
-            if declare -f show_zapret2_menu >/dev/null 2>&1; then
-                show_zapret2_menu
-            else
-                log_error "Функция show_zapret2_menu недоступна (файл zapret2_fix.sh не загружен или повреждён)"
-            fi
-        else
-            log_error "zapret2_fix.sh не найден, скачиваю..."
+        local _z2_local
+        _z2_local="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/zapret2_fix.sh"
+        [ -r "$_z2_local" ] || _z2_local="/opt/mtpr-simple/data/zapret2_fix.sh"
+        if [ ! -r "$_z2_local" ]; then
+            log_info "zapret2_fix.sh не найден, скачиваю..."
             mkdir -p /opt/mtpr-simple/data
             curl -fsSL "https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main/data/zapret2_fix.sh" -o /opt/mtpr-simple/data/zapret2_fix.sh
-            chmod +x /opt/mtpr-simple/data/zapret2_fix.sh
-            source /opt/mtpr-simple/data/zapret2_fix.sh
-            if declare -f show_zapret2_menu >/dev/null 2>&1; then
-                show_zapret2_menu
-            else
-                log_error "Функция show_zapret2_menu недоступна (файл zapret2_fix.sh не загружен или повреждён)"
-            fi
+            curl -fsSL "https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main/data/zapret2_lua.sh" -o /opt/mtpr-simple/data/zapret2_lua.sh || true
+            chmod +x /opt/mtpr-simple/data/zapret2_fix.sh /opt/mtpr-simple/data/zapret2_lua.sh 2>/dev/null || true
+            _z2_local="/opt/mtpr-simple/data/zapret2_fix.sh"
+        fi
+        # shellcheck source=/dev/null
+        source "$_z2_local"
+        if declare -f show_zapret2_menu >/dev/null 2>&1; then
+            show_zapret2_menu
+        else
+            log_error "Функция show_zapret2_menu недоступна (файл zapret2_fix.sh не загружен или повреждён)"
         fi
         return 0
     fi

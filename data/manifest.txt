@@ -14,6 +14,8 @@ data/rules.sh|Основной набор правил
 
 data/zapret2_fix.sh|Меню и настройки zapret2
 
+data/zapret2_lua.sh|Lua-профили zapret2 (v6, v3.1, v3, v2, v1)
+
 proxys/telemt1.sh|Меню Telemt
 
 proxys/telemt_panel_amirotin.sh|Меню упр панелью для Telemt от amirotin

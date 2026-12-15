@@ -1005,8 +1005,8 @@ FLAG_FIX=""
 FLAG_NO_FIX=""
 FLAG_WEB=""
 FLAG_NGINX=""
-FIX_TYPE=""              # v2, v3, v4, nft
-FIX_PROFILE=""           # v1, v2 — только для -fix-type v4
+FIX_TYPE=""              # v4 (zapret2, по умолчанию), v3, v2, nft
+FIX_PROFILE=""           # v6 (по умолчанию), v3.1, v3, v2, v1 — только для -fix-type v4
 FIX_PORT=""              # порт для фикса
 PROXY_PORT=""            # порт прокси
 DOMAIN=""
@@ -1121,8 +1121,8 @@ while [[ $# -gt 0 ]]; do
             ;;
         -fix-profile)
             case "$2" in
-                v1|v2|v3) FIX_PROFILE="$2" ;;
-                *) echo -e "${RED}[✗]${NC} Неверный профиль zapret2: $2 (доступны: v1, v2, v3)"; exit 1 ;;
+                v6|v3.1|v3|v2|v1) FIX_PROFILE="$2" ;;
+                *) echo -e "${RED}[✗]${NC} Неверный профиль zapret2: $2 (доступны: v6, v3.1, v3, v2, v1)"; exit 1 ;;
             esac
             shift 2
             ;;
@@ -1194,8 +1194,8 @@ while [[ $# -gt 0 ]]; do
             echo -e "    -mtg                   установить MTG 2.x (последняя ветка)"
             echo -e "    -mtdd                  установить mtdd (FakeTLS, MTProto-прокси)"
             echo -e "    -fix                   установить фикс"
-            echo -e "    -fix-type {v2|v3|v4|nft}   тип фикса (по умолчанию v3)"
-            echo -e "    -fix-profile {v1|v2|v3}  профиль zapret2 (только с -fix-type v4; по умолчанию v3)"
+            echo -e "    -fix-type {v4|v3|v2|nft}   тип фикса (по умолчанию v4 = zapret2)"
+            echo -e "    -fix-profile {v6|v3.1|v3|v2|v1}  профиль zapret2 (только с -fix-type v4; по умолчанию v6)"
             echo -e "    -fix-port <порт>       порт для фикса (можно список 443,9443; иначе берётся из -port)"
             echo -e "    -port <порт>           порт для прокси (и для фикса, если не задан -fix-port)"
             echo -e "    -domain <домен>        SNI домен для прокси (по умолчанию ozon.ru)"
@@ -1405,34 +1405,33 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
             echo -e "  ${BOLD}Выберите вариант фикса:${NC}" >&2
             echo -e "  ${DIM}══════════════════════════════════════════════${NC}" >&2
             echo "" >&2
+            echo -e "  ${GREEN}[V4]${NC}  ${BOLD}v4 фикс zapret2 (профиль v6 MEKO)${NC} — ${GREEN}★ рекомендуется, быстрый${NC}" >&2
+            echo -e "${DIM}  Stateless SYN+ACK-only 1-byte seq=S0 (v6) / PAWS 3.5 КБ (v3.1 от @Liafanx) / v3 / v2 / v1${NC}" >&2
+            echo "" >&2
+            echo -e "  ${YELLOW}[V3]${NC}  ${BOLD}v3 фикс iptables${NC} (u32) — разделение по байтам из пакета" >&2
+            echo -e "${DIM}  Если совпало -> это ios и принимаем пакеты без лимита" >&2
+            echo -e "${DIM}  Если не совпало -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек." >&2
+            echo "" >&2
             echo -e "  ${YELLOW}[V2]${NC}  ${BOLD}v2 фикс iptables${NC} (TTL+Length) — разделение по TTL+Length" >&2
             echo -e "${DIM}  Если TTL <65 и length 64 -> это ios и принимаем пакеты без лимита" >&2
             echo -e "${DIM}  Иначе -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек." >&2
             echo "" >&2
-            echo -e "  ${GREEN}[V3]${NC}  ${BOLD}v3 фикс iptables${NC} (u32) — разделение по байтам из пакета — ${GREEN}рекомендуется${NC}" >&2
-            echo -e "${DIM}  Если совпало -> это ios и принимаем пакеты без лимита" >&2
-            echo -e "${DIM}  Если не совпало -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек." >&2
-            echo "" >&2
-            echo -e "  ${CYAN}[V4]${NC}  ${BOLD}v4 фикс zapret2${NC} — быстрый (v1 / v2 бета — выбор при установке)" >&2
-            echo -e "${DIM}  Работает с помощью zapret2 на уровне TCP-пакетов:" >&2
-            echo -e "${DIM}  disorder + badsum + window control (v1) / окно по wscale (v2)" >&2
-            echo "" >&2
-            echo -e "  ${GREEN}[nft]${NC}  ${BOLD}v3 фикс nftables${NC} — совместим с Docker" >&2
+            echo -e "  ${CYAN}[nft]${NC}  ${BOLD}v3 фикс nftables${NC} — совместим с Docker" >&2
             echo -e "${DIM}  Разделение по байтам из пакета, как в v3 iptables" >&2
             echo -e "${DIM}  Если совпало -> это ios и принимаем пакеты без лимита" >&2
             echo -e "${DIM}  Если не совпало -> это другое ус-во и ставим SYN 1 пакет в 1.1 сек." >&2
             echo "" >&2
             while true; do
-                echo -en "  ${NC}${BOLD}Ввод${GREEN}${BOLD} (v2/v3/v4/nft, Enter - v3)${NC}:${NC} " >&2
+                echo -en "  ${NC}${BOLD}Ввод${GREEN}${BOLD} (v4/v3/v2/nft, Enter - v4)${NC}:${NC} " >&2
                 if { : </dev/tty; } 2>/dev/null; then
                     read -r answer </dev/tty || true
                 else
                     answer=""
                 fi
-                answer="${answer:-v3}"
-                case "$answer" in
-                    v2|v3|v4|nft) FIX_TYPE="$answer"; break ;;
-                    *) echo -e "  ${RED}Неверный ввод. Допустимо: v2, v3, v4, nft${NC}" >&2 ;;
+                answer="${answer:-v4}"
+                case "${answer,,}" in
+                    v2|v3|v4|nft) FIX_TYPE="${answer,,}"; break ;;
+                    *) echo -e "  ${RED}Неверный ввод. Допустимо: v4, v3, v2, nft${NC}" >&2 ;;
                 esac
             done
         fi
@@ -1449,14 +1448,18 @@ if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" |
     fi
     chmod +x "$INSTALL_DIR/data/rules.sh" || true
 
-    # Если тип фикса v4, скачиваем zapret2_fix.sh
+    # Если тип фикса v4, скачиваем zapret2_fix.sh и zapret2_lua.sh
     if [[ "$FIX_TYPE" == "v4" ]]; then
-        log_info "Загрузка свежего zapret2_fix.sh..."
+        log_info "Загрузка свежего zapret2_fix.sh и zapret2_lua.sh..."
         if ! curl -fsSL "$BASE_URL/data/zapret2_fix.sh" -o "$INSTALL_DIR/data/zapret2_fix.sh"; then
             log_error "Не удалось загрузить data/zapret2_fix.sh"
             exit 1
         fi
-        chmod +x "$INSTALL_DIR/data/zapret2_fix.sh" || true
+        if ! curl -fsSL "$BASE_URL/data/zapret2_lua.sh" -o "$INSTALL_DIR/data/zapret2_lua.sh"; then
+            log_error "Не удалось загрузить data/zapret2_lua.sh"
+            exit 1
+        fi
+        chmod +x "$INSTALL_DIR/data/zapret2_fix.sh" "$INSTALL_DIR/data/zapret2_lua.sh" || true
     fi
 
     # Подключаем rules.sh

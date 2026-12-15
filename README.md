@@ -145,8 +145,8 @@ curl -fsSL https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/mai
 | `-mtdd`                       | —                          | Установить [mtdd](https://github.com/ugDeDe/mtdd) (FakeTLS, MTProto-прокси) |
 | `-fix`                        | —                          | Установить [MTProto FIX](https://github.com/Mekotofeuka/MTPROTO_FIX_By_MEKO)               |
 | `-no-fix`                     | —                          | Не устанавливать фикс                |
-| `-fix-type {v2\|v3\|v4\|nft}`| `v3`                       | Тип фикса: `v2`/`v3` — iptables, `nft` — v3 через nftables, `v4` — zapret2 (nfqws2) |
-| `-fix-profile {v1\|v2\|v3}`  | `v3`                       | Профиль zapret2: `v1` (фиксированное окно), `v2` (окно по wscale, iOS-профиль, порог окна, IP-исключения) или `v3` (ios+all: рукопожатие, служебный поток, фрагмент ответа). Только с `-fix-type v4` |
+| `-fix-type {v4\|v3\|v2\|nft}`| `v4`                       | Тип фикса: `v4` — zapret2 (nfqws2 v1.0.9, **по умолчанию**), `v3`/`v2` — iptables, `nft` — v3 через nftables |
+| `-fix-profile {v6\|v3.1\|v3\|v2\|v1}` | `v6`              | Профиль zapret2 (только с `-fix-type v4`): **`v6`** (по умолчанию — новый быстрый профиль MEKO: 1 пакет на старте соединения, почти ноль нагрузки на CPU и ноль задержки, работает на `plain`/`dd`/`ee`, с `TS` и без `TS`, есть режим `combo`), **`v3.1`** (компактный PAWS из `Liafanx/MTProxyL`), `v3`, `v2`, `v1` |
 | `-fix-port <порт>`            | значение `-port` или `443` | Порт фикса; можно список `443,9443` (первый — основной) |
 | `-port <порт>`                | `443`                      | Порт прокси                          |
 | `-domain <домен>`             | `ozon.ru`                  | Домен для TLS-маскировки прокси      |
@@ -252,7 +252,7 @@ SOL SPL ``` J2fdY6G4JimD2fEA685Upt4riTTJtPMfXfLBLc7H3zas ```
 [![Contributors](https://contrib.rocks/image?repo=Mekotofeuka/MTPROTO_FIX_By_MEKO)](https://github.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/graphs/contributors)
 - [@CryZFix](https://github.com/CryZFix/)
 - [@Bxhost](https://github.com/bxhost)
-- [@Liafanx](https://github.com/Liafanx)
+- [@Liafanx](https://github.com/Liafanx) (Вася) — огромное спасибо за [MTProxyL](https://github.com/Liafanx/MTProxyL) и развитие серверного `zapret2` (`v1`–`v3.1`, мульти-очереди `jhash`, дополнительные экземпляры по портам, VPN/IP-исключения и базовую обвязку `nfqws2`), которые легли в основу синхронизации!
 - [@Andycar](https://github.com/Andycar)
 - https://github.com/Liafanx/MTproxy-reanimation - схожий по функционалу инструмент, отдельное спасибо за определение маркера
 - https://assyoucandy.github.io/telemt-server-guide/telemt-keepalive-guide.html

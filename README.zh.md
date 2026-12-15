@@ -113,8 +113,8 @@ _MEKO 目前使用 [更精确的 V3 版本](https://github.com/Mekotofeuka/MTPRO
 | `-mtdd` | — | 安装 [mtdd](https://github.com/ugDeDe/mtdd)（FakeTLS，MTProto 代理） |
 | `-fix` | — | 安装 [MTProto FIX](https://github.com/Mekotofeuka/MTPROTO_FIX_By_MEKO) |
 | `-no-fix` | — | 不安装修复 |
-| `-fix-type {v2\|v3\|v4\|nft}` | `v3` | 修复类型：`v2`/`v3` — iptables，`nft` — 通过 nftables 的 v3，`v4` — zapret2 (nfqws2) |
-| `-fix-profile {v1\|v2\|v3}` | `v3` | zapret2 配置：`v1`（固定窗口）、`v2`（根据 wscale 计算窗口）或 `v3`（ios+all：握手、服务流、响应分片）。仅用于 `-fix-type v4` |
+| `-fix-type {v4\|v3\|v2\|nft}` | `v4` | 修复类型：`v4` — zapret2（`nfqws2 v1.0.9`，**默认**），`v3`/`v2` — iptables，`nft` — 通过 nftables 的 v3 |
+| `-fix-profile {v6\|v3.1\|v3\|v2\|v1}` | `v6` | zapret2 配置（仅用于 `-fix-type v4`）：**`v6`**（默认 — MEKO 无状态 `SYN+ACK` 单字节 `seq=S0` 模式，极低 CPU、零额外延迟，支持 `plain`/`dd`/`ee` 及 TS/无 TS，可选 `combo` 模式）、**`v3.1`**（来自 `Liafanx/MTProxyL` 的紧凑 PAWS）、`v3`、`v2`、`v1` |
 | `-fix-port <端口>` | `-port` 或 `443` | 修复端口；支持列表：`443,9443`（第一个为主端口） |
 | `-port <端口>` | `443` | 代理端口 |
 | `-domain <域名>` | `ozon.ru` | 用于 TLS 伪装的域名 |
@@ -210,7 +210,7 @@ dalink.to/mekome
 [![贡献者](https://contrib.rocks/image?repo=Mekotofeuka/MTPROTO_FIX_By_MEKO)](https://github.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/graphs/contributors)
 - [@CryZFix](https://github.com/CryZFix/)
 - [@Bxhost](https://github.com/bxhost)
-- [@Liafanx](https://github.com/Liafanx)
+- [@Liafanx](https://github.com/Liafanx) (Vasya) — 非常感谢 [MTProxyL](https://github.com/Liafanx/MTProxyL) 以及对服务端 `zapret2`（`v1`–`v3.1`、`jhash` 多队列、按端口多实例与 VPN/IP 排除）的贡献！
 - [@Andycar](https://github.com/Andycar)
 - https://github.com/Liafanx/MTproxy-reanimation – 功能相似的工具，特别感谢标记检测
 - https://assyoucandy.github.io/telemt-server-guide/telemt-keepalive-guide.html
