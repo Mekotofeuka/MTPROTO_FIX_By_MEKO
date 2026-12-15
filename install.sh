@@ -924,7 +924,7 @@ _inst_launch_self() {
 run_guided_wizard() {
     if [ -t 1 ]; then clear 2>/dev/null || printf '\033[2J\033[H'; fi
     echo ""
-    echo -e "  ${CYAN}${BOLD}Мастер установки MEKO v2.3${NC}"
+    echo -e "  ${CYAN}${BOLD}Установка MEKO v2.4${NC}"
     echo -e "  ${DIM}Enter принимает значение в [скобках]${NC}"
     echo -e "  ${DIM}────────────────────────────────────${NC}"
     echo ""
@@ -1081,12 +1081,12 @@ show_main_menu() {
     local choice="" hdr="" rc=0
     while true; do
         if declare -f meko_menu >/dev/null 2>&1; then
-            hdr=$(meko_header "MEKO Manager v2.3" "MTProto / WEB Proxy & Fix")
+            hdr=$(meko_header "MEKO Manager v2.4" "MTProto / WEB Proxy & Fix")
             rc=0
             meko_menu choice "$hdr" "выход" "" \
-                "1|Прокси + фикс MEKO v6 ★|Мастер: Telemt (MTProto/WEB/оба), mtdd, Zig, MTG|green" \
+                "1|Прокси + фикс MEKO v6 ★|Пошагово: Telemt (MTProto/WEB/оба), mtdd, Zig, MTG|green" \
                 "2|Только фикс MEKO v6|Автодетект порта → Enter → фикс активен|" \
-                "3|Открыть главное меню|Ставит команду meko / mekopr без мастера|" \
+                "3|Просто установить меню|Ставит меню и команду meko / mekopr|" \
                 "0|Выход|Закрыть установщик|dim" || rc=$?
             if [ "$rc" -ne 0 ]; then
                 if [ "$rc" -eq 130 ]; then
@@ -1099,7 +1099,7 @@ show_main_menu() {
         else
             if [ -t 1 ]; then clear 2>/dev/null || printf '\033[2J\033[H'; fi
             echo ""
-            echo -e "  ${CYAN}${BOLD}MEKO Manager v2.3${NC}"
+            echo -e "  ${CYAN}${BOLD}MEKO Manager v2.4${NC}"
             echo -e "  ${DIM}MTProto / WEB Proxy & Fix${NC}"
             echo -e "  ${DIM}────────────────────────────────────${NC}"
             echo ""
@@ -1107,8 +1107,8 @@ show_main_menu() {
             echo -e "      ${DIM}Telemt (MTProto/WEB/оба), mtdd, Zig, MTG${NC}"
             echo -e "  ${CYAN}[2]${NC} ${BOLD}Только фикс MEKO v6${NC}"
             echo -e "      ${DIM}Автодетект порта → Enter → фикс активен${NC}"
-            echo -e "  ${CYAN}[3]${NC} ${BOLD}Открыть главное меню${NC}"
-            echo -e "      ${DIM}Ставит команду meko / mekopr без мастера${NC}"
+            echo -e "  ${CYAN}[3]${NC} ${BOLD}Просто установить меню${NC}"
+            echo -e "      ${DIM}Ставит меню и команду meko / mekopr${NC}"
             echo -e "  ${DIM}[0] Выход${NC}"
             echo ""
 
@@ -1415,7 +1415,7 @@ done
 if [[ -n "$FLAG_TELEMT" || -n "$FLAG_ZIG" || -n "$FLAG_MTG" || -n "$FLAG_MTDD" || -n "$FLAG_FIX" || -n "$FLAG_WEB" ]]; then
 
     echo ""
-    echo -e "  ${CYAN}${BOLD}MEKO Manager v2.3 — автоматическая установка${NC}"
+    echo -e "  ${CYAN}${BOLD}MEKO Manager v2.4 — автоматическая установка${NC}"
     echo -e "  ${DIM}═════════════════════════════════════════════════${NC}"
     echo ""
 

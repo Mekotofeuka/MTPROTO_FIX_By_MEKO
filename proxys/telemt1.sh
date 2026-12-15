@@ -3002,7 +3002,7 @@ while true; do
     if declare -f meko_menu >/dev/null 2>&1; then
         _tcols=$(meko_term_cols)
         _tmax=$(( _tcols - 12 )); [ "$_tmax" -lt 18 ] && _tmax=18
-        _thdr=$(meko_header "Telemt v2.3")
+        _thdr=$(meko_header "Telemt v2.4")
         if is_telemt_installed; then
             version=$(get_telemt_version)
             ports=$(get_telemt_ports)
@@ -3055,7 +3055,7 @@ while true; do
     else
         clear 2>/dev/null || true
         echo ""
-        echo -e "  ${BOLD}Telemt меню v2.3${NC}"
+        echo -e "  ${BOLD}Telemt меню v2.4${NC}"
         echo -e "  ${DIM}────────────────────────────────────${NC}"
         echo -e "  ${CYAN}[1]${NC} Установить / обновить Telemt"
         echo -e "  ${CYAN}[2]${NC} Установить Telemt в Docker"

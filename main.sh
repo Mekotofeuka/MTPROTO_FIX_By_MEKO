@@ -15,7 +15,7 @@ else
     log_success() { echo -e "  ${GREEN}[✓]${NC} $1"; }
     log_error() { echo -e "  ${RED}[✗]${NC} $1" >&2; }
     log_warning() { echo -e "  ${YELLOW}[!]${NC} $1"; }
-    MEKO_VERSION="2.3"
+    MEKO_VERSION="2.4"
 fi
 
 # wait_key <подсказка> — ждём нажатия клавиши; без доступа к /dev/tty дальше работать нечем
@@ -1003,9 +1003,9 @@ show_header_body() {
 
     echo ""
     if [ "$_wide" -eq 1 ]; then
-        echo -e "  ${NC}${BOLD}MEKO ${CYAN}| ${NC}${BOLD}MTProto & WEB Manager ${CYAN}v${MEKO_VERSION:-2.3}${NC}"
+        echo -e "  ${NC}${BOLD}MEKO ${CYAN}| ${NC}${BOLD}MTProto & WEB Manager ${CYAN}v${MEKO_VERSION:-2.4}${NC}"
     else
-        echo -e "  ${CYAN}${BOLD}MEKO Manager v${MEKO_VERSION:-2.3}${NC}"
+        echo -e "  ${CYAN}${BOLD}MEKO Manager v${MEKO_VERSION:-2.4}${NC}"
     fi
     if declare -f meko_hr >/dev/null 2>&1; then
         COLUMNS="$_cols" meko_hr
@@ -1299,7 +1299,7 @@ fix_hub_menu() {
         if declare -f meko_menu >/dev/null 2>&1; then
             local _fcols
             _fcols=$(meko_term_cols)
-            hdr=$(meko_header "Фикс ТСПУ — MEKO v6" "Защита от 2-мин блокировки")
+            hdr=$(meko_header "Фикс ТСПУ — MEKO v6")
             if [ -n "$z2_st" ]; then
                 if [ "$_fcols" -ge 74 ]; then
                     hdr+=$'\n'"  ${BOLD}Статус:${NC} ${z2_st}"
