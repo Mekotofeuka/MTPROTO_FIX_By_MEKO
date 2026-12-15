@@ -252,7 +252,7 @@ detect_all_telemt_configs() {
     
     if pgrep -x telemt &>/dev/null || timeout 2 systemctl is-active telemt.service &>/dev/null 2>&1; then
         local _args_list
-        _args_list=$(timeout 3 ps -eo args 2>/dev/null | grep '[t]elemt' | grep -v 'telemt-panel' | grep -v 'telemt_panel' | grep -oE '/[^ ]+\.toml' | sort -u)
+        _args_list=$( (COLUMNS=1024 timeout 3 ps -eww -o args 2>/dev/null || COLUMNS=1024 timeout 3 ps -eo args 2>/dev/null) | grep '[t]elemt' | grep -v 'telemt-panel' | grep -v 'telemt_panel' | grep -oE '/[^ ]+\.toml' | sort -u)
         for _arg in $_args_list; do
             _arg=$(trim "$_arg")
             if [ -n "$_arg" ] && [ -f "$_arg" ] && ! _is_excluded_path "$_arg" && _looks_like_telemt_config "$_arg"; then
@@ -930,8 +930,8 @@ remove_mekopr_menu() {
 
 # ── Очистка экрана и шапка ──────────────────────────────────
 clear_screen() {
-    if [ -t 1 ]; then
-        clear 2>/dev/null || printf '\033[2J\033[H'
+    if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
+        printf '\033[2J\033[3J\033[H'
     fi
 }
 
@@ -993,25 +993,30 @@ get_mtdd_online() {
 }
 
 show_header_body() {
-    local _cols="${1:-80}" _val_max
+    local _cols="${1:-80}" _val_max _wide=0
     if [ "$_cols" -lt 24 ] 2>/dev/null; then _cols=80; fi
+    [ "$_cols" -ge 74 ] && _wide=1
     _val_max=$(( _cols - 12 ))
     [ "$_val_max" -lt 18 ] && _val_max=18
 
     ensure_rules_loaded 2>/dev/null || true
 
     echo ""
-    echo -e "  ${CYAN}${BOLD}MEKO Manager v${MEKO_VERSION:-2.3}${NC}"
+    if [ "$_wide" -eq 1 ]; then
+        echo -e "  ${NC}${BOLD}MEKO ${CYAN}| ${NC}${BOLD}MTProto & WEB Manager ${CYAN}v${MEKO_VERSION:-2.3}${NC}"
+    else
+        echo -e "  ${CYAN}${BOLD}MEKO Manager v${MEKO_VERSION:-2.3}${NC}"
+    fi
     if declare -f meko_hr >/dev/null 2>&1; then
         COLUMNS="$_cols" meko_hr
     else
         echo -e "  ${DIM}────────────────────────────────────${NC}"
     fi
 
-    local os_name="" os_version=""
+    local os_name="" os_version="" os_pretty=""
     if [ -f /etc/os-release ]; then
         . /etc/os-release
-        os_name="${NAME%% *}"; os_version="$VERSION_ID"
+        os_name="${NAME%% *}"; os_version="$VERSION_ID"; os_pretty="${PRETTY_NAME:-}"
     elif [ -f /etc/debian_version ]; then
         os_name="Debian"; os_version=$(cat /etc/debian_version)
     fi
@@ -1023,19 +1028,23 @@ show_header_body() {
     [ -n "$server_ip" ] || server_ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
     [ -n "$server_ip" ] || server_ip="н/д"
 
-    local _srv_extra=""
-    if [ -n "$os_name" ]; then
-        _srv_extra="${os_name}${os_version:+ $os_version}"
-    fi
-    if [ -n "$_srv_extra" ] && [ $(( ${#server_ip} + ${#_srv_extra} + 3 )) -le "$_val_max" ]; then
-        echo -e "  ${BOLD}Сервер:${NC}  ${CYAN}${server_ip}${NC} ${DIM}(${_srv_extra})${NC}"
+    if [ "$_wide" -eq 1 ] && [ -n "$os_pretty" ]; then
+        echo -e "  ${BOLD}Сервер:${NC}  ${CYAN}${server_ip}${NC}  ${DIM}· ${os_pretty}${NC}"
     else
-        echo -e "  ${BOLD}Сервер:${NC}  ${CYAN}${server_ip}${NC}"
+        local _srv_extra=""
+        [ -n "$os_name" ] && _srv_extra="${os_name}${os_version:+ $os_version}"
+        if [ -n "$_srv_extra" ] && [ $(( ${#server_ip} + ${#_srv_extra} + 3 )) -le "$_val_max" ]; then
+            echo -e "  ${BOLD}Сервер:${NC}  ${CYAN}${server_ip}${NC} ${DIM}(${_srv_extra})${NC}"
+        else
+            echo -e "  ${BOLD}Сервер:${NC}  ${CYAN}${server_ip}${NC}"
+        fi
     fi
 
     if declare -f meko_detect_tls_stack >/dev/null 2>&1; then
         meko_detect_tls_stack || true
-        if [ -n "${MEKO_PQ_SUMMARY:-}" ]; then
+        if [ "$_wide" -eq 1 ] && [ "${MEKO_PQ_SELFSTEAL_OK:-false}" = false ] && [ -n "${MEKO_SSL_SYS:-}" ]; then
+            echo -e "  ${BOLD}OpenSSL:${NC} ${YELLOW}${MEKO_SSL_SYS}${NC} ${DIM}(для SelfSteal нужен OpenSSL 3.5+ или Caddy)${NC}"
+        elif [ -n "${MEKO_PQ_SUMMARY:-}" ]; then
             echo -e "  ${BOLD}OpenSSL:${NC} ${MEKO_PQ_SUMMARY}"
         fi
     fi
@@ -1050,18 +1059,18 @@ show_header_body() {
     fi
 
     if [ -n "$z2_line" ] && [[ "$z2_line" != *"не установлен"* ]]; then
-        local _z2_ports="" _z2_prof="${ZAPRET2_PROFILE:-v6}"
-        if declare -f zapret2_filter_ports >/dev/null 2>&1; then
-            _z2_ports=$(zapret2_filter_ports 2>/dev/null || true)
-        fi
-        if [[ "$z2_line" == *"активен"* ]] && [[ "$z2_line" != *"не активен"* ]]; then
-            local _z2_short="${_z2_prof}${_z2_ports:+ :${_z2_ports}}"
-            if declare -f _meko_clip >/dev/null 2>&1; then
-                _z2_short=$(_meko_clip "$_z2_short" $(( _val_max - 10 )))
-            fi
-            echo -e "  ${BOLD}Фикс:${NC}    ${GREEN}активен${NC} ${DIM}(${_z2_short})${NC}"
+        if [ "$_wide" -eq 1 ]; then
+            echo -e "  ${BOLD}Фикс:${NC}    ${z2_line}"
         else
-            echo -e "  ${BOLD}Фикс:${NC}    ${YELLOW}остановлен${NC} ${DIM}(${_z2_prof})${NC}"
+            local _z2_ports="" _z2_prof="${ZAPRET2_PROFILE:-v6}"
+            declare -f zapret2_filter_ports >/dev/null 2>&1 && _z2_ports=$(zapret2_filter_ports 2>/dev/null || true)
+            if [[ "$z2_line" == *"активен"* ]] && [[ "$z2_line" != *"не активен"* ]]; then
+                local _z2_short="${_z2_prof}${_z2_ports:+ :${_z2_ports}}"
+                declare -f _meko_clip >/dev/null 2>&1 && _z2_short=$(_meko_clip "$_z2_short" $(( _val_max - 10 )))
+                echo -e "  ${BOLD}Фикс:${NC}    ${GREEN}активен${NC} ${DIM}(${_z2_short})${NC}"
+            else
+                echo -e "  ${BOLD}Фикс:${NC}    ${YELLOW}остановлен${NC} ${DIM}(${_z2_prof})${NC}"
+            fi
         fi
         fix_shown=true
     fi
@@ -1074,7 +1083,11 @@ show_header_body() {
         fix_shown=true
     fi
     if [ "$fix_shown" = false ]; then
-        echo -e "  ${BOLD}Фикс:${NC}    ${GRAY}не установлен${NC}"
+        if [ "$_wide" -eq 1 ]; then
+            echo -e "  ${BOLD}Фикс:${NC}    ${GRAY}не установлен${NC} ${DIM}(рекомендуется MEKO v6 — пункт [1])${NC}"
+        else
+            echo -e "  ${BOLD}Фикс:${NC}    ${GRAY}не установлен${NC}"
+        fi
     fi
 
     local any_proxy=false
@@ -1086,7 +1099,6 @@ show_header_body() {
 
     if [ "${MEKO_TELEMT_FOUND:-false}" = true ]; then
         any_proxy=true
-        if [ -n "${MEKO_TELEMT_CFG:-}" ]; then CONFIG_TELEMT="$MEKO_TELEMT_CFG"; fi
         local mode_lbl="MTProto"
         case "${MEKO_TELEMT_MODE:-mtproto}" in
             web)  mode_lbl="только WEB" ;;
@@ -1095,47 +1107,73 @@ show_header_body() {
         local st_lbl="${YELLOW}остановлен${NC}"
         if [ "${MEKO_TELEMT_RUNNING:-false}" = true ]; then st_lbl="${GREEN}работает${NC}"; fi
 
-        echo -e "  ${BOLD}Telemt:${NC}  v${MEKO_TELEMT_VER:-?} · ${st_lbl}"
-        if [ "${MEKO_TELEMT_MODE:-}" = "web" ]; then
-            echo -e "  ${BOLD}Режим:${NC}   ${mode_lbl} ${DIM}(:443)${NC}"
-            if [ -n "${MEKO_TELEMT_WEB_HOST:-}" ]; then
-                local _wh="$MEKO_TELEMT_WEB_HOST"
-                declare -f _meko_clip >/dev/null 2>&1 && _wh=$(_meko_clip "$_wh" "$_val_max")
-                echo -e "  ${BOLD}WEB:${NC}     ${CYAN}${_wh}${NC}"
+        if [ "$_wide" -eq 1 ]; then
+            local _tline="v${MEKO_TELEMT_VER:-?} · ${st_lbl} · ${mode_lbl}"
+            if [ "${MEKO_TELEMT_MODE:-}" = "web" ]; then
+                _tline+=" · ${CYAN}${MEKO_TELEMT_WEB_HOST:-:443}${NC} ${DIM}(:443)${NC}"
+            else
+                _tline+=" · порт ${CYAN}${MEKO_TELEMT_PORT:-?}${NC}"
+                [ -n "${MEKO_TELEMT_SNI:-}" ] && _tline+=" · SNI ${DIM}${MEKO_TELEMT_SNI}${NC}"
+                if [ "${MEKO_TELEMT_MODE:-}" = "both" ] && [ -n "${MEKO_TELEMT_WEB_HOST:-}" ]; then
+                    _tline+=" · WEB ${CYAN}${MEKO_TELEMT_WEB_HOST}${NC}"
+                fi
             fi
+            echo -e "  ${BOLD}Telemt:${NC}  ${_tline}"
         else
-            echo -e "  ${BOLD}Режим:${NC}   ${mode_lbl} ${CYAN}:${MEKO_TELEMT_PORT:-?}${NC}"
-            if [ -n "${MEKO_TELEMT_SNI:-}" ]; then
-                local _sni="$MEKO_TELEMT_SNI"
-                declare -f _meko_clip >/dev/null 2>&1 && _sni=$(_meko_clip "$_sni" "$_val_max")
-                echo -e "  ${BOLD}SNI:${NC}     ${DIM}${_sni}${NC}"
-            fi
-            if [ "${MEKO_TELEMT_MODE:-}" = "both" ] && [ -n "${MEKO_TELEMT_WEB_HOST:-}" ]; then
-                local _wh="$MEKO_TELEMT_WEB_HOST"
-                declare -f _meko_clip >/dev/null 2>&1 && _wh=$(_meko_clip "$_wh" "$_val_max")
-                echo -e "  ${BOLD}WEB:${NC}     ${CYAN}${_wh}${NC}"
+            echo -e "  ${BOLD}Telemt:${NC}  v${MEKO_TELEMT_VER:-?} · ${st_lbl}"
+            if [ "${MEKO_TELEMT_MODE:-}" = "web" ]; then
+                echo -e "  ${BOLD}Режим:${NC}   ${mode_lbl} ${DIM}(:443)${NC}"
+                if [ -n "${MEKO_TELEMT_WEB_HOST:-}" ]; then
+                    local _wh="$MEKO_TELEMT_WEB_HOST"
+                    declare -f _meko_clip >/dev/null 2>&1 && _wh=$(_meko_clip "$_wh" "$_val_max")
+                    echo -e "  ${BOLD}WEB:${NC}     ${CYAN}${_wh}${NC}"
+                fi
+            else
+                echo -e "  ${BOLD}Режим:${NC}   ${mode_lbl} ${CYAN}:${MEKO_TELEMT_PORT:-?}${NC}"
+                if [ -n "${MEKO_TELEMT_SNI:-}" ]; then
+                    local _sni="$MEKO_TELEMT_SNI"
+                    declare -f _meko_clip >/dev/null 2>&1 && _sni=$(_meko_clip "$_sni" "$_val_max")
+                    echo -e "  ${BOLD}SNI:${NC}     ${DIM}${_sni}${NC}"
+                fi
+                if [ "${MEKO_TELEMT_MODE:-}" = "both" ] && [ -n "${MEKO_TELEMT_WEB_HOST:-}" ]; then
+                    local _wh="$MEKO_TELEMT_WEB_HOST"
+                    declare -f _meko_clip >/dev/null 2>&1 && _wh=$(_meko_clip "$_wh" "$_val_max")
+                    echo -e "  ${BOLD}WEB:${NC}     ${CYAN}${_wh}${NC}"
+                fi
             fi
         fi
 
         if [ -n "${MEKO_TELEMT_CFG:-}" ] && [ -f "$MEKO_TELEMT_CFG" ]; then
+            local _on_str=""
             if [ "${MEKO_TELEMT_API_ENABLED:-false}" = true ]; then
                 local _online
                 _online=$(get_telemt_online_for_config "$MEKO_TELEMT_CFG" 2>/dev/null || true)
                 if [[ "$_online" =~ ^[0-9]+$ ]]; then
-                    echo -e "  ${BOLD}Онлайн:${NC}  ${CYAN}${_online}${NC} чел."
+                    _on_str="${CYAN}${_online}${NC} чел."
                 else
-                    echo -e "  ${BOLD}Онлайн:${NC}  ${DIM}н/д (API молчит)${NC}"
+                    _on_str="${DIM}н/д (API молчит)${NC}"
                 fi
             else
-                echo -e "  ${BOLD}Онлайн:${NC}  ${DIM}н/д (API выкл.)${NC}"
+                _on_str="${DIM}н/д (API выкл.)${NC}"
             fi
 
             local _bad=()
-            if is_mss_enabled_for_config "$MEKO_TELEMT_CFG" 2>/dev/null; then _bad+=("MSS"); fi
-            if is_mss_bulk_enabled_for_config "$MEKO_TELEMT_CFG" 2>/dev/null; then _bad+=("MSS_BULK"); fi
-            if is_synlimit_enabled_for_config "$MEKO_TELEMT_CFG" 2>/dev/null; then _bad+=("Synlimit"); fi
-            if [ ${#_bad[@]} -gt 0 ]; then
-                echo -e "  ${YELLOW}⚠ Откл. в Telemt:${NC} ${RED}${_bad[*]}${NC}"
+            is_mss_enabled_for_config "$MEKO_TELEMT_CFG" 2>/dev/null && _bad+=("MSS")
+            is_mss_bulk_enabled_for_config "$MEKO_TELEMT_CFG" 2>/dev/null && _bad+=("MSS_BULK")
+            is_synlimit_enabled_for_config "$MEKO_TELEMT_CFG" 2>/dev/null && _bad+=("Synlimit")
+
+            if [ "$_wide" -eq 1 ]; then
+                echo -e "  ${BOLD}Онлайн:${NC}  ${_on_str}  ${DIM}· конфиг: ${MEKO_TELEMT_CFG}${NC}"
+                if [ ${#_bad[@]} -gt 0 ]; then
+                    echo -e "  ${YELLOW}⚠ Опции:${NC} ${RED}включены ${_bad[*]}${NC} ${DIM}(отключить: Прокси → Telemt → [10])${NC}"
+                else
+                    echo -e "  ${BOLD}Опции:${NC}   ${GREEN}MSS / BULK / Synlimit отключены${NC}"
+                fi
+            else
+                echo -e "  ${BOLD}Онлайн:${NC}  ${_on_str}"
+                if [ ${#_bad[@]} -gt 0 ]; then
+                    echo -e "  ${YELLOW}⚠ Откл. в Telemt:${NC} ${RED}${_bad[*]}${NC}"
+                fi
             fi
         fi
     fi
@@ -1166,12 +1204,16 @@ show_header_body() {
     fi
 
     if [ "$any_proxy" = false ]; then
-        echo -e "  ${BOLD}Прокси:${NC}  ${GRAY}не установлены${NC}"
+        if [ "$_wide" -eq 1 ]; then
+            echo -e "  ${BOLD}Прокси:${NC}  ${GRAY}не установлены${NC} ${DIM}(поставить: пункт [2] Прокси и конфиги)${NC}"
+        else
+            echo -e "  ${BOLD}Прокси:${NC}  ${GRAY}не установлены${NC}"
+        fi
     fi
 }
 
 show_header() {
-    clear_screen
+    [ "${MEKOPR_CLI:-false}" = true ] || clear_screen
     local _cols=80
     if declare -f meko_term_cols >/dev/null 2>&1; then
         _cols=$(meko_term_cols)
@@ -1255,9 +1297,13 @@ fix_hub_menu() {
         fi
 
         if declare -f meko_menu >/dev/null 2>&1; then
+            local _fcols
+            _fcols=$(meko_term_cols)
             hdr=$(meko_header "Фикс ТСПУ — MEKO v6" "Защита от 2-мин блокировки")
             if [ -n "$z2_st" ]; then
-                if [[ "$z2_st" == *"активен"* ]] && [[ "$z2_st" != *"не активен"* ]]; then
+                if [ "$_fcols" -ge 74 ]; then
+                    hdr+=$'\n'"  ${BOLD}Статус:${NC} ${z2_st}"
+                elif [[ "$z2_st" == *"активен"* ]] && [[ "$z2_st" != *"не активен"* ]]; then
                     hdr+=$'\n'"  ${BOLD}Статус:${NC} ${GREEN}активен${NC} ${DIM}(${ZAPRET2_PROFILE:-v6})${NC}"
                 elif [[ "$z2_st" == *"не активен"* ]]; then
                     hdr+=$'\n'"  ${BOLD}Статус:${NC} ${YELLOW}остановлен${NC} ${DIM}(${ZAPRET2_PROFILE:-v6})${NC}"
@@ -1380,18 +1426,18 @@ main_menu() {
             rc=0
             meko_menu choice "$hdr" "выход" "$last_choice" \
                 "---Прокси и фикс" \
-                "1|Фикс ТСПУ (MEKO v6)|Установка в 1 клик, профили Zapret2, настройки|green" \
-                "2|Прокси и конфиги|Telemt (MTProto/WEB), mtdd, Zig, MTG, панель|" \
-                "3|Базовая оптимизация|${opt_state}: BBR, keepalive, очереди TCP|" \
+                "1|Фикс ТСПУ (MEKO v6)|Поставить в 1 клик, выбрать профиль Zapret2 или настроить|green" \
+                "2|Прокси и конфиги|Telemt (MTProto и WEB), mtdd, Zig, MTG, панель управления|" \
+                "3|Базовая оптимизация|Сейчас: ${opt_state} (BBR, keepalive, сетевые буферы)|" \
                 "---Диагностика и сеть" \
-                "4|Проверить домен (SNI/PQ)|Проверка поддержки X25519MLKEM768 для FakeTLS|" \
-                "5|Проверить доступ к сайтам|Проверка ограничений и блокировок с сервера|" \
-                "6|Дополнительно|GEOIP, шейпинг, Caddy PQ, VPN, WARP, бэкап, защита|" \
+                "4|Проверить домен (SNI/PQ)|Проверить домен для FakeTLS, чтобы не падал на iOS|" \
+                "5|Проверить доступ к сайтам|Посмотреть, что открывается и что режется с сервера|" \
+                "6|Дополнительно|GEOIP-обход, лимит скорости, Caddy PQ, VPN, WARP, бэкап, защита|" \
                 "---Управление" \
-                "7|Управление нодами|Node Manager для нескольких серверов|" \
-                "8|Обновить MEKO Manager|Скачать свежую версию с GitHub|" \
-                "9|Удалить компоненты|Менеджер, фиксы, Telemt или mtdd|red" \
-                "0|Выход|Закрыть меню (вернуть: meko или mekopr)|dim" || rc=$?
+                "7|Управление нодами|Управлять сразу несколькими серверами из одного меню|" \
+                "8|Обновить MEKO Manager|Скачать свежую версию скриптов с GitHub|" \
+                "9|Удалить компоненты|Удалить менеджер, фиксы, Telemt или mtdd|red" \
+                "0|Выход|Закрыть меню (открыть снова: meko или mekopr)|dim" || rc=$?
             if [ "$rc" -ne 0 ]; then
                 if [ "$rc" -eq 130 ]; then
                     _print_exit_hint

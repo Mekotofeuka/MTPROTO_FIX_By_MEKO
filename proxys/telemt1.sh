@@ -186,7 +186,7 @@ detect_telemt_advanced() {
     # 1. Локальный процесс telemt
     if pgrep -x telemt &>/dev/null || systemctl is-active telemt.service &>/dev/null 2>&1; then
         local _args
-        _args=$(ps -eo args 2>/dev/null | grep '[t]elemt' | grep -v 'telemt-panel' | grep -v 'telemt_panel' | head -1 | grep -oE '/[^ ]+\.toml' | head -1)
+        _args=$( (COLUMNS=1024 ps -eww -o args 2>/dev/null || COLUMNS=1024 ps -eo args 2>/dev/null) | grep '[t]elemt' | grep -v 'telemt-panel' | grep -v 'telemt_panel' | head -1 | grep -oE '/[^ ]+\.toml' | head -1)
         if [ -n "$_args" ] && [ -f "$_args" ] && ! _is_excluded_path "$_args" && _looks_like_telemt_config "$_args"; then
             DETECTED_CONFIG_PATH="$_args"
         fi

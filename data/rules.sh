@@ -1,9 +1,16 @@
 #!/bin/bash
 # data/rules.sh – все функции и наборы для работы с SYN FIX (iptables/nftables)
 
-# ── Цвета ─────────────────────────────────────────────────────
+# ── Общее ядро TUI и цветов ───────────────────────────────────
+_RULES_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
 if [ -z "${_MEKO_COMMON_LOADED:-}" ]; then
-    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+    if [ -r "/opt/mtpr-simple/data/common.sh" ]; then
+        # shellcheck source=/dev/null
+        . "/opt/mtpr-simple/data/common.sh"
+    elif [ -r "${_RULES_SELF_DIR}/common.sh" ]; then
+        # shellcheck source=/dev/null
+        . "${_RULES_SELF_DIR}/common.sh"
+    elif [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
         RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'
         BLUE='\033[0;34m'; CYAN='\033[0;36m'; GRAY='\033[0;90m'
         BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'

@@ -37,8 +37,8 @@ meko_has_tty() {
 }
 
 meko_clear() {
-    [ -t 1 ] || return 0
-    clear 2>/dev/null || printf '\033[2J\033[H'
+    [ -t 1 ] && [ "${TERM:-}" != "dumb" ] || return 0
+    printf '\033[2J\033[3J\033[H'
 }
 
 meko_term_cols() {
@@ -57,10 +57,11 @@ meko_term_cols() {
 }
 
 meko_hr() {
-    local cols w line=""
+    local cols w line="" max_w=44
     cols=$(meko_term_cols)
+    [ "$cols" -ge 74 ] && max_w=64
     w=$(( cols - 4 ))
-    [ "$w" -gt 44 ] && w=44
+    [ "$w" -gt "$max_w" ] && w=$max_w
     [ "$w" -lt 24 ] && w=24
     printf -v line '%*s' "$w" ''
     printf '  %b%s%b\n' "${DIM}" "${line// /─}" "${NC}"
@@ -131,6 +132,8 @@ meko_menu() {
             if [ "${__mm_keys[$__mm_i]}" = "__SEC__" ]; then
                 echo ""
                 echo -e "  ${DIM}── ${__mm_labels[$__mm_i]}${NC}"
+            elif [ -n "${__mm_hints[$__mm_i]}" ]; then
+                echo -e "  [${__mm_keys[$__mm_i]}] ${__mm_labels[$__mm_i]} — ${__mm_hints[$__mm_i]}"
             else
                 echo -e "  [${__mm_keys[$__mm_i]}] ${__mm_labels[$__mm_i]}"
             fi
@@ -146,16 +149,33 @@ meko_menu() {
         return 0
     fi
 
-    local __mm_cols __mm_mlbl __mm_mhint __mm_crow __mm_chint __mm_key __mm_k2 __mm_k3 __mm_ch __mm_cand __mm_match __mm_multi __mm_line __mm_hl __mm_lshow __mm_tcol __mm_xcol
-    printf '\033[2J\033[H\033[?25l'
+    local __mm_cols __mm_mlbl __mm_mhint __mm_crow __mm_chint __mm_key __mm_k2 __mm_k3 __mm_ch __mm_cand __mm_match __mm_multi __mm_line __mm_hl __mm_lshow __mm_tcol __mm_xcol __mm_wide __mm_colw __mm_item_w __mm_pad_n __mm_pad __mm_hmax __mm_hshow __mm_cur_clipped
+    printf '\033[2J\033[3J\033[H\033[?25l'
     trap 'printf "\033[?25h"; trap - RETURN INT TERM' RETURN
-    trap 'printf "\033[?25h"; trap - RETURN INT TERM; return 130' INT TERM
+    trap 'printf "\033[2J\033[H\033[?25h"; trap - RETURN INT TERM; return 130' INT TERM
 
     while true; do
         __mm_cols=$(meko_term_cols)
-        __mm_mlbl=$(( __mm_cols - 10 ))
+        __mm_wide=0
+        [ "$__mm_cols" -ge 74 ] && __mm_wide=1
+
+        if [ "$__mm_wide" -eq 1 ]; then
+            __mm_mlbl=32
+            __mm_colw=0
+            for __mm_i in "${__mm_sel_idx[@]}"; do
+                __mm_lshow=$(_meko_clip "${__mm_labels[$__mm_i]}" "$__mm_mlbl")
+                # Ширина плашки "▸ [key] label "
+                __mm_item_w=$(( 5 + ${#__mm_keys[$__mm_i]} + ${#__mm_lshow} + 1 ))
+                [ "$__mm_item_w" -gt "$__mm_colw" ] && __mm_colw=$__mm_item_w
+            done
+            __mm_hmax=$(( __mm_cols - 2 - __mm_colw - 4 ))
+            [ "$__mm_hmax" -lt 16 ] && __mm_wide=0
+        fi
+        if [ "$__mm_wide" -eq 0 ]; then
+            __mm_mlbl=$(( __mm_cols - 10 ))
+            [ "$__mm_mlbl" -lt 18 ] && __mm_mlbl=18
+        fi
         __mm_mhint=$(( __mm_cols - 5 ))
-        [ "$__mm_mlbl" -lt 18 ] && __mm_mlbl=18
         [ "$__mm_mhint" -lt 18 ] && __mm_mhint=18
 
         printf '\033[H'
@@ -167,6 +187,7 @@ meko_menu() {
         printf '\033[K\n'
 
         __mm_crow=${__mm_sel_idx[$__mm_sel]}
+        __mm_cur_clipped=0
         for (( __mm_i=0; __mm_i<${#__mm_keys[@]}; __mm_i++ )); do
             if [ "${__mm_keys[$__mm_i]}" = "__SEC__" ]; then
                 printf '  %b── %s%b\033[K\n' "${DIM}" "$(_meko_clip "${__mm_labels[$__mm_i]}" $((__mm_cols - 6)))" "${NC}"
@@ -174,31 +195,58 @@ meko_menu() {
             fi
             __mm_tcol="${CYAN}"
             __mm_xcol="${BOLD}"
+            __mm_hl="${CYAN}${BOLD}\033[7m"
             __mm_lshow=$(_meko_clip "${__mm_labels[$__mm_i]}" "$__mm_mlbl")
             case "${__mm_colors[$__mm_i]}" in
-                green)  __mm_tcol="${GREEN}" ;;
-                red)    __mm_tcol="${RED}"; __mm_xcol="${RED}${BOLD}" ;;
-                yellow) __mm_tcol="${YELLOW}" ;;
-                dim)    __mm_tcol="${DIM}"; __mm_xcol="${DIM}" ;;
+                green)  __mm_tcol="${GREEN}";  __mm_hl="${GREEN}${BOLD}\033[7m" ;;
+                red)    __mm_tcol="${RED}";    __mm_xcol="${RED}${BOLD}"; __mm_hl="${RED}${BOLD}\033[7m" ;;
+                yellow) __mm_tcol="${YELLOW}"; __mm_hl="${YELLOW}${BOLD}\033[7m" ;;
+                dim)    __mm_tcol="${DIM}";    __mm_xcol="${DIM}"; __mm_hl="${GRAY}${BOLD}\033[7m" ;;
             esac
-            if [ "$__mm_i" -eq "$__mm_crow" ]; then
-                if [ -n "${CYAN}" ]; then
-                    __mm_hl="${CYAN}${BOLD}\033[7m"
-                else
-                    __mm_hl=""
+            [ -z "${CYAN}" ] && __mm_hl=""
+
+            if [ "$__mm_wide" -eq 1 ]; then
+                __mm_item_w=$(( 5 + ${#__mm_keys[$__mm_i]} + ${#__mm_lshow} + 1 ))
+                __mm_pad_n=$(( __mm_colw - __mm_item_w + 2 ))
+                [ "$__mm_pad_n" -lt 2 ] && __mm_pad_n=2
+                printf -v __mm_pad '%*s' "$__mm_pad_n" ''
+                __mm_hshow=""
+                if [ -n "${__mm_hints[$__mm_i]}" ]; then
+                    __mm_hshow=$(_meko_clip "${__mm_hints[$__mm_i]}" "$__mm_hmax")
+                    if [ "$__mm_i" -eq "$__mm_crow" ] && [ "${#__mm_hints[$__mm_i]}" -gt "$__mm_hmax" ]; then
+                        __mm_cur_clipped=1
+                    fi
                 fi
-                printf '  %b▸ [%s] %s %b\033[K\n' "$__mm_hl" "${__mm_keys[$__mm_i]}" "$__mm_lshow" "${NC}"
+                if [ "$__mm_i" -eq "$__mm_crow" ]; then
+                    if [ -n "$__mm_hshow" ]; then
+                        printf '  %b▸ [%s] %s %b%s%b%s%b\033[K\n' "$__mm_hl" "${__mm_keys[$__mm_i]}" "$__mm_lshow" "${NC}" "$__mm_pad" "${DIM}" "$__mm_hshow" "${NC}"
+                    else
+                        printf '  %b▸ [%s] %s %b\033[K\n' "$__mm_hl" "${__mm_keys[$__mm_i]}" "$__mm_lshow" "${NC}"
+                    fi
+                else
+                    if [ -n "$__mm_hshow" ]; then
+                        printf '    %b[%s]%b %b%s%b %s%b%s%b\033[K\n' "$__mm_tcol" "${__mm_keys[$__mm_i]}" "${NC}" "$__mm_xcol" "$__mm_lshow" "${NC}" "$__mm_pad" "${DIM}" "$__mm_hshow" "${NC}"
+                    else
+                        printf '    %b[%s]%b %b%s%b\033[K\n' "$__mm_tcol" "${__mm_keys[$__mm_i]}" "${NC}" "$__mm_xcol" "$__mm_lshow" "${NC}"
+                    fi
+                fi
             else
-                printf '    %b[%s]%b %b%s%b\033[K\n' "$__mm_tcol" "${__mm_keys[$__mm_i]}" "${NC}" "$__mm_xcol" "$__mm_lshow" "${NC}"
+                if [ "$__mm_i" -eq "$__mm_crow" ]; then
+                    printf '  %b▸ [%s] %s %b\033[K\n' "$__mm_hl" "${__mm_keys[$__mm_i]}" "$__mm_lshow" "${NC}"
+                else
+                    printf '    %b[%s]%b %b%s%b\033[K\n' "$__mm_tcol" "${__mm_keys[$__mm_i]}" "${NC}" "$__mm_xcol" "$__mm_lshow" "${NC}"
+                fi
             fi
         done
 
         printf '\033[K\n'
         __mm_chint="${__mm_hints[$__mm_crow]}"
-        if [ -n "$__mm_chint" ]; then
-            printf '  %b↳ %s%b\033[K\n' "${DIM}" "$(_meko_clip "$__mm_chint" "$__mm_mhint")" "${NC}"
-        else
-            printf '\033[K\n'
+        if [ "$__mm_wide" -eq 0 ] || [ "$__mm_cur_clipped" -eq 1 ]; then
+            if [ -n "$__mm_chint" ]; then
+                printf '  %b↳ %s%b\033[K\n' "${DIM}" "$(_meko_clip "$__mm_chint" "$__mm_mhint")" "${NC}"
+            else
+                printf '\033[K\n'
+            fi
         fi
         if [ "$__mm_cols" -lt 48 ]; then
             printf '  %b↑↓ · Enter/→ · 0/← %s%b\033[K\n' "${GRAY}" "$__mm_back" "${NC}"
@@ -209,14 +257,14 @@ meko_menu() {
 
         __mm_key=""
         if ! IFS= read -rsn1 __mm_key </dev/tty 2>/dev/null; then
-            printf '\033[?25h'
+            printf '\033[2J\033[H\033[?25h'
             printf -v "$__mm_out" '%s' ""
             return 1
         fi
 
         case "$__mm_key" in
             "")
-                printf '\033[?25h'
+                printf '\033[2J\033[H\033[?25h'
                 printf -v "$__mm_out" '%s' "${__mm_keys[$__mm_crow]}"
                 return 0
                 ;;
@@ -230,12 +278,12 @@ meko_menu() {
                             A) __mm_sel=$(( (__mm_sel - 1 + __mm_nsel) % __mm_nsel )) ;;
                             B) __mm_sel=$(( (__mm_sel + 1) % __mm_nsel )) ;;
                             C)
-                                printf '\033[?25h'
+                                printf '\033[2J\033[H\033[?25h'
                                 printf -v "$__mm_out" '%s' "${__mm_keys[$__mm_crow]}"
                                 return 0
                                 ;;
                             D)
-                                printf '\033[?25h'
+                                printf '\033[2J\033[H\033[?25h'
                                 printf -v "$__mm_out" '%s' "__BACK__"
                                 return 0
                                 ;;
@@ -244,7 +292,7 @@ meko_menu() {
                         esac
                     fi
                 else
-                    printf '\033[?25h'
+                    printf '\033[2J\033[H\033[?25h'
                     printf -v "$__mm_out" '%s' "__BACK__"
                     return 0
                 fi
@@ -276,18 +324,18 @@ meko_menu() {
                     fi
                 done
                 if [ -n "$__mm_match" ]; then
-                    printf '\033[?25h'
+                    printf '\033[2J\033[H\033[?25h'
                     printf -v "$__mm_out" '%s' "$__mm_match"
                     return 0
                 fi
                 case "$__mm_key" in
                     r|R)
-                        printf '\033[?25h'
+                        printf '\033[2J\033[H\033[?25h'
                         printf -v "$__mm_out" '%s' "__REFRESH__"
                         return 0
                         ;;
                     q|Q|0)
-                        printf '\033[?25h'
+                        printf '\033[2J\033[H\033[?25h'
                         printf -v "$__mm_out" '%s' "__BACK__"
                         return 0
                         ;;
@@ -634,7 +682,7 @@ meko_detect_telemt_live() {
             done
             break
         fi
-    done < <(ps -eo args= 2>/dev/null || true)
+    done < <(COLUMNS=1024 ps -eww -o args= 2>/dev/null || COLUMNS=1024 ps -eo args 2>/dev/null || true)
 
     if [ -z "$MEKO_TELEMT_BIN" ]; then
         local cand
