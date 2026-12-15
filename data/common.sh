@@ -56,6 +56,21 @@ meko_term_cols() {
     printf '%s' "$c"
 }
 
+meko_term_rows() {
+    local r=""
+    if command -v tput >/dev/null 2>&1; then
+        r=$(tput lines 2>/dev/null || true)
+    fi
+    if ! [[ "$r" =~ ^[0-9]+$ ]] && meko_has_tty; then
+        r=$(stty size </dev/tty 2>/dev/null | awk '{print $1}' || true)
+    fi
+    if ! [[ "$r" =~ ^[0-9]+$ ]] || [ "$r" -lt 10 ]; then
+        r="${LINES:-24}"
+    fi
+    [[ "$r" =~ ^[0-9]+$ ]] || r=24
+    printf '%s' "$r"
+}
+
 meko_hr() {
     local cols w line="" max_w=44
     cols=$(meko_term_cols)
@@ -149,13 +164,25 @@ meko_menu() {
         return 0
     fi
 
-    local __mm_cols __mm_mlbl __mm_mhint __mm_crow __mm_chint __mm_key __mm_k2 __mm_k3 __mm_ch __mm_cand __mm_match __mm_multi __mm_line __mm_hl __mm_lshow __mm_tcol __mm_xcol __mm_wide __mm_colw __mm_item_w __mm_pad_n __mm_pad __mm_hmax __mm_hshow __mm_cur_clipped
-    printf '\033[2J\033[3J\033[H\033[?25l'
-    trap 'printf "\033[?25h"; trap - RETURN INT TERM' RETURN
-    trap 'printf "\033[2J\033[H\033[?25h"; trap - RETURN INT TERM; return 130' INT TERM
+    local __mm_cols __mm_rows __mm_mlbl __mm_mhint __mm_crow __mm_chint __mm_key __mm_k2 __mm_k3 __mm_ch __mm_cand __mm_match __mm_multi __mm_line __mm_hl __mm_lshow __mm_tcol __mm_xcol __mm_wide __mm_colw __mm_item_w __mm_pad_n __mm_pad __mm_hmax __mm_hshow __mm_cur_clipped
+    local -a __mm_hdr_lines=()
+    if [ -n "$__mm_hdr" ]; then
+        while IFS= read -r __mm_line; do
+            # Пропускаем ведущую пустую строку шапки, чтобы не тратить высоту экрана
+            [ ${#__mm_hdr_lines[@]} -eq 0 ] && [ -z "$__mm_line" ] && continue
+            __mm_hdr_lines+=("$__mm_line")
+        done <<< "$__mm_hdr"
+    fi
+    local __mm_voff=0 __mm_hdr_n __mm_hdr_max __mm_foot_n __mm_avail __mm_total __mm_vstart __mm_vend __mm_scr_hint
+
+    # Alternate screen buffer: 0 мусора в scrollback даже при открытой клавиатуре телефона
+    printf '\033[?1049h\033[2J\033[H\033[?25l'
+    trap 'printf "\033[?25h\033[?1049l"; trap - RETURN INT TERM' RETURN
+    trap 'printf "\033[?25h\033[?1049l"; trap - RETURN INT TERM; return 130' INT TERM
 
     while true; do
         __mm_cols=$(meko_term_cols)
+        __mm_rows=$(meko_term_rows)
         __mm_wide=0
         [ "$__mm_cols" -ge 74 ] && __mm_wide=1
 
@@ -164,7 +191,6 @@ meko_menu() {
             __mm_colw=0
             for __mm_i in "${__mm_sel_idx[@]}"; do
                 __mm_lshow=$(_meko_clip "${__mm_labels[$__mm_i]}" "$__mm_mlbl")
-                # Ширина плашки "▸ [key] label "
                 __mm_item_w=$(( 5 + ${#__mm_keys[$__mm_i]} + ${#__mm_lshow} + 1 ))
                 [ "$__mm_item_w" -gt "$__mm_colw" ] && __mm_colw=$__mm_item_w
             done
@@ -178,17 +204,48 @@ meko_menu() {
         __mm_mhint=$(( __mm_cols - 5 ))
         [ "$__mm_mhint" -lt 18 ] && __mm_mhint=18
 
-        printf '\033[H'
-        if [ -n "$__mm_hdr" ]; then
-            while IFS= read -r __mm_line; do
-                printf '%b\033[K\n' "$__mm_line"
-            done <<< "$__mm_hdr"
-        fi
-        printf '\033[K\n'
-
         __mm_crow=${__mm_sel_idx[$__mm_sel]}
+        __mm_total=${#__mm_keys[@]}
+        __mm_hdr_n=${#__mm_hdr_lines[@]}
+        __mm_foot_n=3
+
+        # Ограничиваем шапку, если окно очень низкое (например, открыта клавиатура телефона)
+        __mm_hdr_max=$(( __mm_rows - __mm_foot_n - 6 ))
+        [ "$__mm_hdr_max" -lt 2 ] && __mm_hdr_max=2
+        [ "$__mm_hdr_n" -gt "$__mm_hdr_max" ] && __mm_hdr_n=$__mm_hdr_max
+
+        __mm_avail=$(( __mm_rows - __mm_hdr_n - __mm_foot_n - 1 ))
+        [ "$__mm_avail" -lt 3 ] && __mm_avail=3
+
+        if [ "$__mm_total" -le "$__mm_avail" ]; then
+            __mm_vstart=0
+            __mm_vend=$(( __mm_total - 1 ))
+            __mm_voff=0
+        else
+            if [ "$__mm_crow" -lt "$__mm_voff" ]; then
+                __mm_voff=$__mm_crow
+                [ "$__mm_voff" -gt 0 ] && [ "${__mm_keys[$((__mm_voff - 1))]}" = "__SEC__" ] && __mm_voff=$(( __mm_voff - 1 ))
+            elif [ "$__mm_crow" -ge $(( __mm_voff + __mm_avail )) ]; then
+                __mm_voff=$(( __mm_crow - __mm_avail + 1 ))
+            fi
+            [ "$__mm_voff" -lt 0 ] && __mm_voff=0
+            if [ $(( __mm_voff + __mm_avail )) -gt "$__mm_total" ]; then
+                __mm_voff=$(( __mm_total - __mm_avail ))
+            fi
+            __mm_vstart=$__mm_voff
+            __mm_vend=$(( __mm_voff + __mm_avail - 1 ))
+        fi
+
+        printf '\033[H'
+        for (( __mm_i=0; __mm_i<__mm_hdr_n; __mm_i++ )); do
+            printf '%b\033[K\n' "${__mm_hdr_lines[$__mm_i]}"
+        done
+        if [ "$__mm_hdr_n" -gt 0 ]; then
+            printf '\033[K\n'
+        fi
+
         __mm_cur_clipped=0
-        for (( __mm_i=0; __mm_i<${#__mm_keys[@]}; __mm_i++ )); do
+        for (( __mm_i=__mm_vstart; __mm_i<=__mm_vend; __mm_i++ )); do
             if [ "${__mm_keys[$__mm_i]}" = "__SEC__" ]; then
                 printf '  %b── %s%b\033[K\n' "${DIM}" "$(_meko_clip "${__mm_labels[$__mm_i]}" $((__mm_cols - 6)))" "${NC}"
                 continue
@@ -248,23 +305,26 @@ meko_menu() {
                 printf '\033[K\n'
             fi
         fi
-        if [ "$__mm_cols" -lt 48 ]; then
-            printf '  %b↑↓ · Enter/→ · 0/← %s%b\033[K\n' "${GRAY}" "$__mm_back" "${NC}"
-        else
-            printf '  %b↑↓ выбор · Enter/→ открыть · 0/← %s · r обновить%b\033[K\n' "${GRAY}" "$__mm_back" "${NC}"
+        __mm_scr_hint=""
+        if [ "$__mm_total" -gt "$__mm_avail" ]; then
+            __mm_scr_hint=" ($((__mm_sel + 1))/${__mm_nsel})"
         fi
-        printf '\033[J'
+        if [ "$__mm_cols" -lt 48 ]; then
+            printf '  %b↑↓ · Enter/→ · 0/← %s%s%b\033[K\033[J' "${GRAY}" "$__mm_back" "$__mm_scr_hint" "${NC}"
+        else
+            printf '  %b↑↓ выбор · Enter/→ открыть · 0/← %s · r обновить%s%b\033[K\033[J' "${GRAY}" "$__mm_back" "$__mm_scr_hint" "${NC}"
+        fi
 
         __mm_key=""
         if ! IFS= read -rsn1 __mm_key </dev/tty 2>/dev/null; then
-            printf '\033[2J\033[H\033[?25h'
+            printf '\033[?25h\033[?1049l'
             printf -v "$__mm_out" '%s' ""
             return 1
         fi
 
         case "$__mm_key" in
             "")
-                printf '\033[2J\033[H\033[?25h'
+                printf '\033[?25h\033[?1049l'
                 printf -v "$__mm_out" '%s' "${__mm_keys[$__mm_crow]}"
                 return 0
                 ;;
@@ -278,12 +338,12 @@ meko_menu() {
                             A) __mm_sel=$(( (__mm_sel - 1 + __mm_nsel) % __mm_nsel )) ;;
                             B) __mm_sel=$(( (__mm_sel + 1) % __mm_nsel )) ;;
                             C)
-                                printf '\033[2J\033[H\033[?25h'
+                                printf '\033[?25h\033[?1049l'
                                 printf -v "$__mm_out" '%s' "${__mm_keys[$__mm_crow]}"
                                 return 0
                                 ;;
                             D)
-                                printf '\033[2J\033[H\033[?25h'
+                                printf '\033[?25h\033[?1049l'
                                 printf -v "$__mm_out" '%s' "__BACK__"
                                 return 0
                                 ;;
@@ -292,7 +352,7 @@ meko_menu() {
                         esac
                     fi
                 else
-                    printf '\033[2J\033[H\033[?25h'
+                    printf '\033[?25h\033[?1049l'
                     printf -v "$__mm_out" '%s' "__BACK__"
                     return 0
                 fi
@@ -324,18 +384,18 @@ meko_menu() {
                     fi
                 done
                 if [ -n "$__mm_match" ]; then
-                    printf '\033[2J\033[H\033[?25h'
+                    printf '\033[?25h\033[?1049l'
                     printf -v "$__mm_out" '%s' "$__mm_match"
                     return 0
                 fi
                 case "$__mm_key" in
                     r|R)
-                        printf '\033[2J\033[H\033[?25h'
+                        printf '\033[?25h\033[?1049l'
                         printf -v "$__mm_out" '%s' "__REFRESH__"
                         return 0
                         ;;
                     q|Q|0)
-                        printf '\033[2J\033[H\033[?25h'
+                        printf '\033[?25h\033[?1049l'
                         printf -v "$__mm_out" '%s' "__BACK__"
                         return 0
                         ;;
